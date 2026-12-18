@@ -59,6 +59,9 @@
 #define WIDTH_PX       0x218              /* 536 */
 #define ROWS           124
 
+/* fourdeck mod, when it is in the build: the playhead of the deck this side shows */
+extern uint32_t fourdeck_playhead(int d, uint32_t stock_ms) __attribute__((weak));
+
 enum { SCROLL_ORIGINAL, SCROLL_SMOOTH };
 static volatile int scroll_mode = SCROLL_SMOOTH;
 
@@ -144,7 +147,8 @@ static void ph_hook(int d)
 {
     ph_orig(d);
     if ((unsigned)d < NDECKS)
-        observe(d, *(volatile uint32_t *)PH_MS(d));
+        observe(d, fourdeck_playhead ? fourdeck_playhead(d, *(volatile uint32_t *)PH_MS(d))
+                                     : *(volatile uint32_t *)PH_MS(d));
 }
 
 /* ---- per frame ---- */

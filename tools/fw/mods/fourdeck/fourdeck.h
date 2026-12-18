@@ -1,0 +1,38 @@
+/* fourdeck mod: what aux.c (the auxiliary decks) and layers.c (the front switches) share.
+ * d = 0 / 1 is deck 3 / 4, on channel 1 / 2.  SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef FOURDECK_H
+#define FOURDECK_H
+
+#include <stdint.h>
+
+#define NAUX 2
+
+int  aux_loaded(int d);
+int  aux_playing(int d);
+void aux_play(int d, int on);
+void aux_cue(int d);
+void aux_tempo(int d, float rate);
+void aux_load(int d, const char *path);            /* queued: decoding thread opens it */
+void aux_unload(int d);                            /* queued: close the file, free the ring */
+void aux_mix(int d, float *out, int frames);       /* audio thread: adds the deck to out */
+extern void (*aux_block_hook)(int frames);
+extern int (*aux_own_strip)(int d);
+
+void layers_init(void);                            /* module init: hooks + UTILITY row */
+void layers_setup(void);                           /* decoding thread: builds the strips once */
+void layers_mode(int on);
+void layers_loaded(int d, int ok);                 /* decoding thread: a queued load is done */
+void layers_stat(void);
+int  layers_on(void);
+int  layers_visible(int d);                        /* 1: side d's controls drive deck 3 / 4 */
+
+int  aux_position(int d, uint32_t *pos_ms, uint32_t *len_ms);      /* 1 if a track is loaded */
+float aux_rate(int d);
+
+int  screen_init(void);                            /* screen.c: panels, hidden-deck strip */
+void screen_press(int d, int l);                   /* LOAD pressed for layer l */
+uint32_t fourdeck_playhead(int d, uint32_t stock_ms);              /* used by the waveform mod */
+void screen_unload(int d);                         /* deck 3 / 4 was unloaded */
+void screen_load(int d, int l);                    /* ... and the load starts */
+
+#endif
