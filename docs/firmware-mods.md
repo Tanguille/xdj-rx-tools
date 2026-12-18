@@ -63,8 +63,8 @@ order. The build is **reproducible byte for byte**: the same inputs give the sam
 
 - Rust (`cargo`) — builds the `xdj` CLI (`crates/xdj-fw`).
 - Docker with `linux/arm/v7` emulation (Docker Desktop has it) — compiles our ARM code.
-  Base images are pinned by digest: `debian:bookworm@sha256:268fb24c…` (armel cross-gcc
-  `12.2.0-14`, `tools/fw/mods/preload/build.sh`) and `alpine:3.20@sha256:d9e853e8…`
+  Base images are pinned by digest: `debian:trixie@sha256:3cda3ca4…` (armel cross-gcc
+  `14.2.0`, `tools/fw/mods/preload/build.sh`) and `alpine:3.20@sha256:d9e853e8…`
   (`tools/fw/mods/exfat/build-exfat-fuse.sh`).
 - `curl` + network for the first build: fuse-exfat 1.4.0 (sha256-checked) and dr_flac (pinned
   commit, sha256-checked) are fetched into `build/mods/`.

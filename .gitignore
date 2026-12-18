@@ -5,7 +5,7 @@
 build/
 
 # Stray QEMU source extraction (the real patched build tree is build/qemu-src/)
-/qemu-11.1.0/
+/qemu-11.1.4/
 
 # Large firmware artifacts (wherever they land)
 *.iso

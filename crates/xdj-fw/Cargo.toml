@@ -13,13 +13,13 @@ name = "xdj"
 path = "src/bin/xdj.rs"
 
 [dependencies]
-aes = "0.8"
-cbc = "0.1"
+aes = "0.9"
+cbc = "0.2"
 flate2 = "1"
 crc32fast = "1"
 zip = { version = "9.6.0", default-features = false, features = ["deflate", "deflate64"] }
 tar = { version = "0.4", default-features = false }
-ureq = { version = "2", default-features = false, features = ["tls"], optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
 
 [features]
 # gplkey: derive the firmware key from Pioneer's public GPL source download

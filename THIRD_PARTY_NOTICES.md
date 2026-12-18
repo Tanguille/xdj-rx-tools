@@ -8,9 +8,9 @@ at packaging time from the exact files that were bundled).
 **Never included:** Pioneer/AlphaTheta firmware, its contents, or the firmware AES key — the user
 supplies them.
 
-## QEMU 11.1.0 — `Contents/Resources/qemu-system-arm`
+## QEMU 11.1.4 — `Contents/Resources/qemu-system-arm`
 GPL-2.0 (some files under GPL-compatible licenses; see QEMU's `LICENSE`). Modified by this project.
-**Corresponding source:** the upstream release <https://download.qemu.org/qemu-11.1.0.tar.xz> plus,
+**Corresponding source:** the upstream release <https://download.qemu.org/qemu-11.1.4.tar.xz> plus,
 from this repository at the app's commit, `qemu/patches/` (changes to QEMU files), `qemu/xdj/`
 (device models, built into the binary) and `qemu/build-qemu.sh` (the exact configure/build). Built
 `--disable-libssh` so OpenSSL (Apache-2.0, GPLv2-incompatible) is not linked.

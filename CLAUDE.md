@@ -40,7 +40,7 @@ preservation on owned hardware.
 - `qemu/` — `xdj/*.c` (device models: board, display, audio, panel harness, NAND, MFi, USBNC — **edit
   these**; `build-qemu.sh` syncs them into the build tree), `patches/01..05` (stock QEMU files only:
   SoC hooks, i.MX peripherals, SABRE-SD board, ChipIdea USB/hub, macOS timers), `build-qemu.sh`
-  (QEMU 11.1.0, `--disable-libssh`). SD-card test bed: `build-nand.py`/`.sh`, `cramfs_extract.py`, `watch.sh`.
+  (QEMU 11.1.4, `--disable-libssh`). SD-card test bed: `build-nand.py`/`.sh`, `cramfs_extract.py`, `watch.sh`.
 - `tools/` — `xdj-panel/` (`panel.html`, `logs.html`, `server.py` = the dev panel server kept identical
   to `panel.rs`, `test_panel_parity.py`, `debug/` RE helpers: `relaunch.sh`, `rsp.py`, `tables.py`,
   `mon.py`, `ser.py`, `inj.py`, `ledprobe.py`, `sweep_*.py`), `test/regress.py`, `test/stress.py`,

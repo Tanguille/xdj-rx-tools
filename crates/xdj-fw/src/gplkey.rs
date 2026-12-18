@@ -29,11 +29,11 @@ pub struct Progress {
 
 fn download(url: &str, part: usize, progress: &mut dyn FnMut(&Progress)) -> Result<Vec<u8>, String> {
     let resp = ureq::get(url)
-        .set("User-Agent", "xdj-rx-tools")
+        .header("User-Agent", "xdj-rx-tools")
         .call()
         .map_err(|e| format!("download failed ({e})"))?;
-    let total: Option<u64> = resp.header("Content-Length").and_then(|v| v.parse().ok());
-    let mut r = resp.into_reader();
+    let total: Option<u64> = resp.headers().get("Content-Length").and_then(|v| v.to_str().ok()?.parse().ok());
+    let mut r = resp.into_body().into_reader();
     let mut data = Vec::with_capacity(total.unwrap_or(0) as usize);
     let mut buf = vec![0u8; 1 << 16];
     let mut last = 0u64;
