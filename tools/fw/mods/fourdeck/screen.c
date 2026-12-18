@@ -16,7 +16,6 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "xdjmod.h"
 #include "fourdeck.h"
 
 #include <pthread.h>
@@ -25,7 +24,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#define F(o, off, T) (*(T *)((char *)(o) + (off)))
 #define U32(a)       (*(volatile uint32_t *)(uintptr_t)(a))
 
 #define FRAME_FN     0x12922cu            /* gui_task: one frame */
@@ -34,21 +32,22 @@
 
 /* panel data of side d */
 #define WAVE(d)      (0x28d78a0u + (d) * 0x2ee1cu)    /* +0 entries, +8 grid valid, +c beats, +10 {ms, beat} */
-#define WAVE_HEAD    0x2ee10u                         /* then pointers to the three arrays below */
+#define MAX_BEATS    24000u
+#define WAVE_HEAD    (0x10 + 8 * MAX_BEATS)           /* then pointers to the three arrays below */
 #define MARKS(d)     (0x18a4518u + (d) * 0x62e080u)   /* 12 bytes per entry: cue marks */
 #define BEATS(d)     (0x27cfde0u + (d) * 540000u)     /* 1 per entry: beat marks */
 #define BARS(d)      F(WAVE(d), 0x2ee18, char *)      /* 2 per entry: height, colour */
 #define MAX_ENTRIES  180000u                          /* 20 minutes */
-static const struct { uint32_t addr, stride, size; } SMALL[] = {
-    { 0x17ef364, 0x450, 0x450 },          /* title, colour */
-    { 0x18a2ee4, 900, 900 },              /* overview */
-    { 0x18a35ec, 0x140, 0x140 },          /* cues */
-    { 0x18a386c, 0x650, 0x650 },          /* overview cue marks */
-    { 0x18a4510, 4, 4 },                  /* length, ms */
-    { 0x10829d8, 4, 4 },                  /* overview valid */
-    { 0x10829e0, 4, 4 },                  /* cues valid */
+enum { TITLE, OVERVIEW, CUES, OVERVIEW_CUES, LENGTH, OVERVIEW_OK, CUES_OK, NSMALL };
+static const struct { uint32_t addr, stride, size; } SMALL[NSMALL] = {
+    [TITLE] = { 0x17ef364, 0x450, 0x450 },                /* and the panel's colour */
+    [OVERVIEW] = { 0x18a2ee4, 900, 900 },
+    [CUES] = { 0x18a35ec, 0x140, 0x140 },
+    [OVERVIEW_CUES] = { 0x18a386c, 0x650, 0x650 },
+    [LENGTH] = { 0x18a4510, 4, 4 },                       /* ms */
+    [OVERVIEW_OK] = { 0x10829d8, 4, 4 },                  /* valid flags */
+    [CUES_OK] = { 0x10829e0, 4, 4 },
 };
-#define NSMALL    (sizeof(SMALL) / sizeof(SMALL[0]))
 #define SMALL_MAX 0x1000
 
 static struct side {
@@ -69,19 +68,6 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* ---- trading places (GUI thread) ---- */
 
-static void trade_small(struct side *s, int d)
-{
-    static uint8_t tmp[0x650];
-    uint8_t *p = s->small;
-    for (unsigned i = 0; i < NSMALL; i++) {
-        void *live = (void *)(uintptr_t)(SMALL[i].addr + d * SMALL[i].stride);
-        memcpy(tmp, live, SMALL[i].size);
-        memcpy(live, p, SMALL[i].size);
-        memcpy(p, tmp, SMALL[i].size);
-        p += SMALL[i].size;
-    }
-}
-
 static void trade_bytes(uint8_t *a, uint8_t *b, uint32_t n)
 {
     static uint8_t tmp[4096];
@@ -96,8 +82,19 @@ static void trade_bytes(uint8_t *a, uint8_t *b, uint32_t n)
     }
 }
 
+static void trade_small(struct side *s, int d)
+{
+    uint8_t *p = s->small;
+    for (unsigned i = 0; i < NSMALL; i++) {
+        trade_bytes((uint8_t *)(uintptr_t)(SMALL[i].addr + d * SMALL[i].stride), p, SMALL[i].size);
+        p += SMALL[i].size;
+    }
+}
+
 static void forget_wave(struct side *s)
 {
+    free(s->head);
+    s->head = 0;
     for (int i = 0; i < 3; i++) {
         free(s->arr[i]);
         s->arr[i] = 0;
@@ -128,7 +125,10 @@ static void trade_wave(struct side *s, int d)
         else
             most = m, n = 0;              /* keeps what it has; the live one is lost */
     }
-    trade_bytes(live, s->head, WAVE_HEAD);
+    uint32_t beats = F(live, 0xc, uint32_t), kept = F(s->head, 0xc, uint32_t);
+    if (kept > beats)
+        beats = kept;
+    trade_bytes(live, s->head, 0x10 + 8 * (beats < MAX_BEATS ? beats : MAX_BEATS));
     for (int i = 0; i < 3; i++)
         trade_bytes(to[i], s->arr[i], most * W[i]);
     s->entries = n;
@@ -140,6 +140,13 @@ static void trade_wave(struct side *s, int d)
             if (p)
                 s->arr[i] = p;
         }
+}
+
+/* Destroy a surface */
+static void drop(void **s)
+{
+    if (*s && !((int (*)(void *))0x13d7e0u)(*s))
+        *s = 0;
 }
 
 /* rbp draws these only when it creates them */
@@ -159,68 +166,61 @@ static void drop_surfaces(int d)
  * Each is "take the flag": 1 once when there is something new. They are also called outside the
  * frame, to throw old data away: that always runs.
  */
-static int held(int d)
+static int on_gui_frame(int d)
 {
-    return in_frame && pthread_equal(pthread_self(), gui) && d >= 0 && d < NAUX
-        && side[d].shown != side[d].owner;
+    return in_frame && pthread_equal(pthread_self(), gui) && d >= 0 && d < NAUX;
 }
+static int other_owner(int d) { return side[d].shown != side[d].owner; }
 /* Between the press and the load, new flags are for the next owner: leave them */
-static int claimed(int d)
-{
-    uint32_t at = d >= 0 && d < NAUX ? side[d].claim_ms : 0;
-    return at && xm_now_ms() - at < 10000;
-}
-static int wait_for_owner(int d)
-{
-    return in_frame && pthread_equal(pthread_self(), gui) && claimed(d);
-}
+static int claimed(int d) { return d >= 0 && d < NAUX && load_recent(side[d].claim_ms); }
 
 typedef int (*flag_fn)(int);
 static flag_fn new_wave, no_wave, new_over, no_over, new_cues, no_cues, new_grid;
-static int new_wave_hook(int d) { return held(d) || wait_for_owner(d) ? 0 : new_wave(d); }
-static int new_over_hook(int d) { return held(d) || wait_for_owner(d) ? 0 : new_over(d); }
-static int new_cues_hook(int d) { return held(d) || wait_for_owner(d) ? 0 : new_cues(d); }
-static int new_grid_hook(int d) { return held(d) || wait_for_owner(d) ? 0 : new_grid(d); }
+static int keep_back(int d) { return on_gui_frame(d) && (other_owner(d) || claimed(d)); }
+static int new_wave_hook(int d) { return keep_back(d) ? 0 : new_wave(d); }
+static int new_over_hook(int d) { return keep_back(d) ? 0 : new_over(d); }
+static int new_cues_hook(int d) { return keep_back(d) ? 0 : new_cues(d); }
+static int new_grid_hook(int d) { return keep_back(d) ? 0 : new_grid(d); }
 
-/* "nothing loaded any more" is for the loader's layer: empty its copy instead */
-static uint8_t *small_at(int d, unsigned i)
+/* "Nothing loaded any more" is for the loader's layer. 0: no, 1: for the one shown, 2: empty the
+ * hidden copy instead */
+static int gone(int d, flag_fn flag)
+{
+    if (on_gui_frame(d) && claimed(d))
+        return 0;
+    int r = flag(d);
+    return r && on_gui_frame(d) && other_owner(d) ? 2 : r;
+}
+static void clear_copy(int d, unsigned i)
 {
     uint8_t *p = side[d].small;
-    while (i--)
-        p += SMALL[i].size;
-    return p;
+    for (unsigned j = 0; j < i; j++)
+        p += SMALL[j].size;
+    memset(p, 0, SMALL[i].size);
 }
 static int no_wave_hook(int d)
 {
-    if (wait_for_owner(d))
-        return 0;
-    int r = no_wave(d);
-    if (!r || !held(d))
-        return r;
-    side[d].entries = 0;
-    return 0;
+    int r = gone(d, no_wave);
+    if (r == 2)
+        side[d].entries = 0;
+    return r == 1;
 }
 static int no_over_hook(int d)
 {
-    if (wait_for_owner(d))
-        return 0;
-    int r = no_over(d);
-    if (!r || !held(d))
-        return r;
-    memset(small_at(d, 5), 0, 4);
-    return 0;
+    int r = gone(d, no_over);
+    if (r == 2)
+        clear_copy(d, OVERVIEW_OK);
+    return r == 1;
 }
 static int no_cues_hook(int d)
 {
-    if (wait_for_owner(d))
-        return 0;
-    int r = no_cues(d);
-    if (!r || !held(d))
-        return r;
-    memset(small_at(d, 2), 0, SMALL[2].size);
-    memset(small_at(d, 4), 0, 4);
-    memset(small_at(d, 6), 0, 4);
-    return 0;
+    int r = gone(d, no_cues);
+    if (r == 2) {
+        clear_copy(d, CUES);
+        clear_copy(d, LENGTH);
+        clear_copy(d, CUES_OK);
+    }
+    return r == 1;
 }
 
 static void (*title_orig)(int);
@@ -246,6 +246,7 @@ void screen_press(int d, int l)
     }
     s->claim_ms = s->owner != l ? xm_now_ms() | 1 : 0;
 }
+int screen_owner(int d) { return side[d].owner; }
 /* Deck 3 / 4 was unloaded: nothing of its track stays */
 void screen_unload(int d) { side[d].forget = 1; }
 /* The load starts: rbp fills the side's data for layer l from now on */
@@ -280,8 +281,7 @@ static float grid_bpm(int d, uint32_t ms)
 /* Deck 1 / 2's position from the engine: the UI's own restarts at 0 for a LOAD on deck 3 / 4 */
 static uint32_t engine_ms(int d)
 {
-    void *pe = *(void **)0x1079cb0u;
-    return pe ? ((uint32_t (*)(void *, int))0x44150u)(pe, d) : 0;
+    return PLAYENGINE ? ((uint32_t (*)(void *, int))0x44150u)(PLAYENGINE, d) : 0;
 }
 
 static uint32_t (*status_orig)(int, char *);
@@ -336,8 +336,8 @@ static uint32_t status_hook(int d, char *st)
 #undef S
 }
 
-/* For the waveform mod's smooth scrolling: the shown deck's position */
-uint32_t fourdeck_playhead(int d, uint32_t stock_ms)
+/* xm_playhead: the shown deck's position */
+static uint32_t shown_playhead(int d, uint32_t stock_ms)
 {
     uint32_t pos, len;
     if (side[d].shown)
@@ -375,12 +375,6 @@ static void *surface(void **s, int x, int y, int w, int h, int z)
     ((int (*)(void *, int, int))0x13b46cu)(*s, 1, 8);
     ((int (*)(void *, int, int))0x13b46cu)(*s, 1, 1);
     return *s;
-}
-
-static void drop(void **s)
-{
-    if (*s && !((int (*)(void *))0x13d7e0u)(*s))
-        *s = 0;
 }
 
 static void rect(uint16_t *px, unsigned stride, int x, int y, int w, int h, uint16_t c)
@@ -570,5 +564,6 @@ int screen_init(void)
     for (unsigned i = 0; i < sizeof(H) / sizeof(H[0]); i++)
         if (!(*(void **)H[i].orig = xm_detour(H[i].at, H[i].w0, H[i].w1, H[i].hook)))
             return 0;
+    xm_playhead = shown_playhead;
     return 1;
 }

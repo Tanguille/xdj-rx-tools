@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."   # repo root
 Q=build/qemu
-QEMU=build/qemu-src/qemu-11.1.4/build/qemu-system-arm
+QEMU="${QEMU:-$(ls -t build/qemu-src/*/build/qemu-system-arm 2>/dev/null | head -1)}"      # newest build
 # Boot blobs (vmlinux/atags/tramp): XDJ_BOOT_DIR overrides build/qemu -- e.g. the output of
 # `xdj nand boot <nand-flash.img> <dir>` for a NAND boot (docs/firmware-update-and-nand.md).
 B="${XDJ_BOOT_DIR:-$Q}"

@@ -45,12 +45,13 @@ preservation on owned hardware.
   to `panel.rs`, `test_panel_parity.py`, `debug/` RE helpers: `relaunch.sh`, `rsp.py`, `tables.py`,
   `mon.py`, `ser.py`, `inj.py`, `ledprobe.py`, `sweep_*.py`), `test/regress.py`, `test/stress.py`,
   `test/make-test-sticks.sh` (generated test sticks `test/usb/gen_*.img`), `fw/make-test-upd.sh`, `fw/build-custom-upd.sh` + `fw/mods/<mod>/apply.sh` (feature mods),
+  `fw/make-mod-sd.sh` (quick boot of a mod on a copy of the SD image),
   `fetch_key.py` (the AES key), `net/install-vmnet-bridge.sh` (optional LAN bridge), `build-rb-usb.sh`, `requirements.txt` (dev-tool Python deps).
 - `packaging/` — `build-macos-app.sh` (→ `dist/XDJ-RX.app`), `collect-licenses.py`.
 - `docs/` — `subucom-frame-map.md` (**authoritative control map**), `subucom-led-map.md`,
   `service-modes.md`, `firmware-update-and-nand.md`, `usb.md`, `custom-firmware.md`, `firmware-mods.md`,
   `standalone-app.md`, `emulator-status.md` (feature board), `testing.md`, `rbp-and-panel-protocol.md`,
-  `debug-console-protocol.md`, `version-display-and-override.md`.
+  `debug-console-protocol.md`, `version-display-and-override.md`, `linux.md` (Fedora setup).
 - `build/` (git-ignored) — `qemu-src/` (patched QEMU), `extract/rbp` (the analysed binary), `qemu/`
   (boot blobs, SD image), firmware downloads. `run.sh` — dev quick start (SD test bed).
 - The app's per-firmware data: `~/Library/Application Support/XDJ-RX/<hash>/` (prep output,

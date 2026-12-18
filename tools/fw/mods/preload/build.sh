@@ -18,7 +18,7 @@ for l in libc.so.6 libdl.so.2 libpthread.so.0 libm.so.6 libstdc++.so.6; do
   [ -e "$FWLIB/$l" ] || { echo "build.sh: $FWLIB/$l missing (not an unpacked rootfs/lib?)" >&2; exit 1; }
 done
 
-IMG=xdjmod-armel-cc
+IMG=xdjmod-armel-cc:trixie
 docker image inspect "$IMG" >/dev/null 2>&1 || docker build -q -t "$IMG" - >/dev/null <<'DOCKERFILE'
 FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
 RUN apt-get update -qq && apt-get install -y -qq gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi >/dev/null \

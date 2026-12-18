@@ -26,12 +26,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "xdjmod.h"
 #include "fourdeck.h"
 
 #include <string.h>
-
-#define F(o, off, T) (*(T *)((char *)(o) + (off)))
 
 #define EVENT_SLOT   0x426cecu            /* KeyManager vtable word -> */
 #define EVENT_FN     0x2a4e84u            /* void (KeyManager *, KeyEvent *) */
@@ -40,7 +37,7 @@
 #define MASTER_FN    0x66328u             /* MasterOutChannel render: sums the strips' +0x20 */
 #define LOAD_FN      0x50cc4u             /* DjEngineIF::load(this, deck, PathInfo *) */
 #define MUTE_FN      0x51b60u             /* DjEngineIF: (this, deck, 1) mutes a deck while it loads */
-#define PLAYER(d)    (F(*(void **)0x1079cb0u, 0xc, void **)[d])          /* PlayEngine's Players */
+#define PLAYER(d)    (F(PLAYENGINE, 0xc, void **)[d])
 
 #define STRIP_SIZE   0x278
 #define STRIP_CTOR   0x84e20u             /* (obj, id, fx id, fx id, beat fx unit) */
@@ -60,11 +57,10 @@
 #define SPARE_ID     5                    /* channel-table slot rbp never uses */
 #define NO_FX        7                    /* no Beat FX target has this id */
 
-extern void *_Znwj(unsigned n);
 extern void _ZdaPv(void *p);
 
-enum { FADER, TRIM, EQ_HI, EQ_MID, EQ_LOW, TEMPO, NCTL };
-static const unsigned short CTL_CODE[NCTL] = { 0x5011, 0x5007, 0x5008, 0x5009, 0x500a, 0x410a };
+enum { FADER, TRIM, EQ_LOW, EQ_MID, EQ_HI, TEMPO, NCTL };      /* EQ in rbp's band order */
+static const unsigned short CTL_CODE[NCTL] = { 0x5011, 0x5007, 0x500a, 0x5009, 0x5008, 0x410a };
 /* Pickup window: the panel's own step is 1/1023 */
 #define SLACK 0.006f
 
@@ -81,9 +77,8 @@ static unsigned short pressed[8];         /* codes pressed on deck 3/4 (release 
 static unsigned char pressed_ch[8];
 static int cue_on[NAUX];
 static volatile uint32_t load_ms[NAUX];   /* LOAD pressed for deck 3 / 4 at (0: not pending) */
-static volatile int ui_stale[NAUX];       /* deck 1 / 2's UI holds deck 3 / 4's track */
 static void *strip[NAUX];
-static volatile int strips_ready, block_frames;
+static volatile int strips_ready;
 static float buf[NAUX][2 * 512];
 
 static float fabs_(float f) { return f < 0 ? -f : f; }
@@ -104,7 +99,7 @@ static void set_strip(int ch, int c, float v)
     else if (c == TRIM)
         ((int (*)(void *, float))SET_TRIM)(s, v);
     else
-        ((void (*)(void *, int, float))SET_EQ)(s, c == EQ_LOW ? 0 : c == EQ_MID ? 1 : 2, v);
+        ((void (*)(void *, int, float))SET_EQ)(s, c - EQ_LOW, v);
 }
 
 static void set_layer(int ch, int l)
@@ -179,11 +174,12 @@ static void aux_button(int ch, unsigned code)
 
 static int pending(int d)                  /* a LOAD pressed for deck 3 / 4 is under way */
 {
-    return mode && load_ms[d] && xm_now_ms() - load_ms[d] < 10000;
+    return mode && load_recent(load_ms[d]);
 }
 
 int layers_on(void) { return mode; }
 int layers_visible(int d) { return layer[d]; }
+int layers_strips_ready(void) { return strips_ready; }
 
 /* Keys that store or recall cues of the track deck 1 / 2's UI holds */
 static int cue_key(unsigned code)
@@ -209,22 +205,7 @@ static void event_hook(void *mgr, void *ev)
     }
     if (code == 0x5112 && state == 4)
         at_line[ch] = F(ev, 0xc, int) != 0;
-    if (!mode) {                          /* stock, but remember where every control is */
-        if (code == 0x420d && state == 0) {
-            load_ms[ch] = 0;
-            screen_press(ch, 0);
-        }
-        if (ui_stale[ch] && cue_key(code))
-            return;
-        for (int c = 0; c < NCTL && state == 4; c++)
-            if (code == CTL_CODE[c]) {
-                ctl[ch][c].pos = ctl[ch][c].val[0] = F(ev, 0x10, float);
-                ctl[ch][c].known[0] = ctl[ch][c].seen = ctl[ch][c].live = 1;
-            }
-        orig(mgr, ev);
-        return;
-    }
-    if (code == 0x5112 && state == 4) {   /* 0 = DECK, 1 = LINE/PHONO */
+    if (mode && code == 0x5112 && state == 4) {           /* 0 = DECK, 1 = LINE/PHONO */
         set_layer(ch, F(ev, 0xc, int) != 0);
         F(ev, 0xc, int) = 0;              /* the channel itself stays on its deck */
         orig(mgr, ev);
@@ -234,6 +215,8 @@ static void event_hook(void *mgr, void *ev)
         for (int c = 0; c < NCTL; c++)
             if (code == CTL_CODE[c]) {
                 float v = F(ev, 0x10, float);
+                if (!mode)                /* stock: just remember where the control is */
+                    ctl[ch][c].live = 1;
                 if (!pickup(&ctl[ch][c], layer[ch], v))
                     return;
                 if (layer[ch])
@@ -248,7 +231,8 @@ static void event_hook(void *mgr, void *ev)
     }
     if (state == 2 && owned_release(ch, code))
         return;
-    if (!layer[ch] && ui_stale[ch] && cue_key(code))
+    /* on deck 1 / 2 while rbp's UI holds deck 3 / 4's track */
+    if (!layer[ch] && screen_owner(ch) && cue_key(code))
         return;
     /* deck keys (0x41xx-0x43xx) and this channel's headphone CUE belong to the visible deck */
     if (layer[ch] && ((code >= 0x4100 && code < 0x4400 && (code & 0xff00) != 0x4200)
@@ -307,12 +291,10 @@ static int load_hook(void *dj, int deck, void *info)
         return load_orig(dj, deck, info);
     if (!pending(deck)) {                 /* decided when LOAD was pressed */
         load_ms[deck] = 0;
-        ui_stale[deck] = 0;
         screen_load(deck, 0);
         return load_orig(dj, deck, info);
     }
     load_ms[deck] = 0;
-    ui_stale[deck] = 1;
     screen_load(deck, 1);
     load_id[deck][0] = F(info, 0x318, uint32_t);
     load_id[deck][1] = F(info, 0x31c, uint32_t);
@@ -326,17 +308,6 @@ static int load_hook(void *dj, int deck, void *info)
 }
 
 /* ---- audio thread ---- */
-
-static void on_block(int frames)
-{
-    block_frames = frames;
-}
-
-static int own_strip(int d)
-{
-    (void)d;
-    return strips_ready;
-}
 
 static void (*master_orig)(void *, int);
 static void master_hook(void *master, int frames)
@@ -394,7 +365,7 @@ void layers_stat(void)
 
 void layers_setup(void)
 {
-    if (strips_ready || !mode || !block_frames || !MIXER)
+    if (strips_ready || !mode || !MIXER)
         return;
     int n = 512;                          /* the most master_hook passes: blocks may grow */
     for (int d = 0; d < NAUX; d++) {
@@ -407,19 +378,16 @@ void layers_setup(void)
         ((void (*)(void *, int, int))STRIP_FXINIT)(s, 44100, n);
         strip[d] = s;
         /* start from the channel's settings */
-        set_strip(d, FADER, ctl[d][FADER].known[1] ? ctl[d][FADER].val[1] : F(ch, 0x144, float));
-        set_strip(d, TRIM, ctl[d][TRIM].known[1] ? ctl[d][TRIM].val[1] : F(ch, 0xd0, float));
-        for (int b = 0; b < 3; b++) {
-            int c = b == 0 ? EQ_LOW : b == 1 ? EQ_MID : EQ_HI;
-            set_strip(d, c, ctl[d][c].known[1] ? ctl[d][c].val[1]
-                                              : F(F(ch, 0xb8, void *), 0x10 + 4 * b, float));
-        }
+        const float *eq = (const float *)(F(ch, 0xb8, char *) + 0x10);
+        const float from[TEMPO] = { F(ch, 0x144, float), F(ch, 0xd0, float), eq[0], eq[1], eq[2] };
+        for (int c = 0; c < TEMPO; c++)
+            set_strip(d, c, ctl[d][c].known[1] ? ctl[d][c].val[1] : from[c]);
     }
     /* the constructor reset channel 2's LINE/PHONO relay: put it back */
     ((void (*)(int, int))EXT_RELAY)(4, F(STRIP(1), 0x25c, int));
     __sync_synchronize();
     strips_ready = 1;
-    xm_log("4 deck mode: strips ready (%d frames, blocks of %d)", n, block_frames);
+    xm_log("4 deck mode: strips ready (%d frames)", n);
 }
 
 void layers_mode(int on)
@@ -447,8 +415,6 @@ void layers_init(void)
     mute_orig = xm_detour(MUTE_FN, 0xe92d41f0, 0xe1a05001, mute_hook);
     if (!master_orig || !load_orig || !mute_orig || !screen_init())
         return;
-    aux_block_hook = on_block;
-    aux_own_strip = own_strip;
     xm_patch32(EVENT_SLOT, EVENT_FN, (uint32_t)(uintptr_t)event_hook);
     xm_menu_add("4 DECK MODE", OFF_ON, 2, "fourdeck", 0, layers_mode);
 }

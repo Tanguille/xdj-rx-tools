@@ -16,8 +16,8 @@ rm -rf "$OUT/overlay" "$OUT/xdjmod"; mkdir -p "$OUT/overlay"
 # The test bed adds lines to apl_start (GUI mount, network): mods must edit that copy.
 cp build/qemu/nand.img "$OUT/nand.img"
 IMG="$OUT/nand.img?offset=$P1_OFFSET"
-debugfs -R "dump /root/pioneer/apl_start $OUT/apl_start.sd" "$IMG" 2>/dev/null
-mkdir -p "$OUT/overlay/pioneer/pioneer"; cp "$OUT/apl_start.sd" "$OUT/overlay/pioneer/pioneer/apl_start"
+mkdir -p "$OUT/overlay/pioneer/pioneer"
+debugfs -R "dump /root/pioneer/apl_start $OUT/overlay/pioneer/pioneer/apl_start" "$IMG" 2>/dev/null
 for m in ${MODS//,/ }; do "tools/fw/mods/$m/apply.sh" "$OUT/unpacked" "$OUT/overlay"; done
 
 CMDS="$OUT/debugfs.cmds"; : > "$CMDS"

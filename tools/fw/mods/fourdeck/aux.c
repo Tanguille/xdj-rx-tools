@@ -8,8 +8,8 @@
  * the wav/flac mods' formats), decoded by our own thread into a 2 MiB ring.
  *
  * Audio: PlayEngine's render (0x43a2c) fills the seven source buffers of one block
- * (interleaved stereo float, +-1.0); right after it we add deck 3 to source 0 and deck 4 to
- * source 1, so each shares its channel's trim, EQ, fader, crossfader, cue and recording.
+ * (interleaved stereo float, +-1.0). In 4 DECK MODE decks 3 and 4 go through mixer strips of
+ * their own (layers.c); without them they are added to sources 0 and 1 right after it.
  * All of rbp's audio runs in one FIFO thread on CPU 1 with 64 frames (1.45 ms) per block:
  * nothing here may block or allocate.
  *
@@ -20,7 +20,6 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "xdjmod.h"
 #include "fourdeck.h"
 
 #include <fcntl.h>
@@ -42,14 +41,12 @@
 #define CONV_READ   0x3f190u              /* void (conv *, start, float *, frames)       */
 #define SRC_SIZE    0x6b0
 #define PATHINFO_SIZE 0x690
-#define F(o, off, T) (*(T *)((char *)(o) + (off)))
 
 #define RING   (1u << 19)                 /* frames: 11.9 s, 2 MiB of int16 stereo */
 #define CHUNK  512u                       /* frames per read, as rbp's own reader thread */
 #define CTL    "/tmp/auxctl"
 
-extern void *_Znwj(unsigned n);           /* rbp frees the ReaderSource's parts itself: */
-extern void _ZdlPv(void *p);              /* same allocator for the whole object        */
+extern void _ZdlPv(void *p);              /* rbp frees the ReaderSource's parts itself: same allocator */
 
 static struct aux {
     int16_t *ring;
@@ -95,9 +92,6 @@ static uint32_t total_frames(const struct aux *a)
 
 /* ---- audio thread ---- */
 
-void (*aux_block_hook)(int frames);       /* layers.c: runs first in each block */
-int (*aux_own_strip)(int d);              /* layers.c: deck d goes through its own strip */
-
 void aux_mix(int d, float *out, int n)
 {
     struct aux *a = &aux[d];
@@ -107,6 +101,7 @@ void aux_mix(int d, float *out, int n)
         return;
     }
     uint32_t rd = a->rd, left = a->wr - rd, step = a->step, frac = a->frac;
+    int m = measuring;
     __sync_synchronize();
     for (int i = 0; i < n; i++) {
         if (left < 4) {                   /* 4-point interpolation reads rd .. rd+3 */
@@ -129,7 +124,7 @@ void aux_mix(int d, float *out, int n)
             }
             float s = out[2 * i + c] + v * g * (1.0f / 32768);
             out[2 * i + c] = s;
-            if (s > 1.0f || s < -1.0f)
+            if (m && (s > 1.0f || s < -1.0f))
                 a->clipped++;
         }
         frac += step;
@@ -147,13 +142,11 @@ static int render_hook(void *engine, int dev_frames, int eng_frames)
 {
     int m = measuring;
     uint32_t t0 = m ? now_us() : 0;
-    if (aux_block_hook)
-        aux_block_hook(eng_frames);
     int r = render_orig(engine, dev_frames, eng_frames);
     uint32_t t1 = m ? now_us() : 0;
     for (int d = 0; d < NAUX; d++) {
         float *buf = SOURCE_BUF(d);
-        if (buf && !(aux_own_strip && aux_own_strip(d)))
+        if (buf && !layers_strips_ready())
             aux_mix(d, buf, eng_frames);
     }
     if (m) {
@@ -371,7 +364,7 @@ static void command(char *l)
     else if (!strcmp(verb, "gain"))
         a->gain = atoi(arg) / 1000.0f;
     else if (!strcmp(verb, "tempo"))
-        a->step = (uint32_t)(atoi(arg) * 65536ll / 1000);
+        aux_tempo(n - 3, atoi(arg) / 1000.0f);
     else if (!strcmp(verb, "eject"))
         eject(a);
     else if (!strcmp(verb, "seek") && a->src) {
@@ -405,13 +398,15 @@ static void *worker(void *arg)
         int busy = 0, low = 0;
         for (int d = 0; d < NAUX; d++)
             requests(d);
-        layers_setup();
+        if (blocks)                       /* the mixer runs */
+            layers_setup();
         for (int d = 0; d < NAUX; d++)    /* under 2 s decoded ahead: hurry */
             low |= aux[d].src && aux[d].wr < total_frames(&aux[d]) && aux[d].wr - aux[d].rd < 2 * 44100;
         for (int i = 0; i < (low ? 8 : 1); i++)          /* up to 93 ms of audio per deck */
             for (int d = 0; d < NAUX; d++)
                 busy |= fill(&aux[d]);
-        msleep(low ? 1 : busy ? 5 : 10);  /* topping up the ring leaves CPU 0 to rbp's threads */
+        int idle = !layers_on() && !aux[0].src && !aux[1].src;
+        msleep(low ? 1 : busy ? 5 : idle ? 50 : 10);      /* leave CPU 0 to rbp's threads */
     }
     return 0;
 }

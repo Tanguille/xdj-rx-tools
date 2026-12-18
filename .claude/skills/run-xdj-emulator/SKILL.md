@@ -16,7 +16,7 @@ with working display, USB mount, sub-ucom panel injection, and real deck audio t
   (boot blobs in `build/qemu`), build patched QEMU, build the SD image (`qemu/build-nand.sh`), boot
   via `watch.sh`. Use once / after a clean checkout.
 - **The desktop app** runs its own NAND unit — skill [build-xdj-app].
-- **Debug launcher** `tools/xdj-panel/debug/relaunch.sh` — single-core, `-display cocoa`,
+- **Debug launcher** `tools/xdj-panel/debug/relaunch.sh` — single-core, `-display cocoa` (`gtk` on Linux),
   **gdbstub `tcp::1234`**, monitor `unix:/tmp/d_mon4.sock`, serial `unix:/tmp/d_con4.sock`,
   `-audio coreaudio`, hub-only USB, `XDJ_AUDIO_DEBUG=1`. This is the live-RE/inject bed.
 
@@ -26,7 +26,8 @@ XDJ_AUDIO_DEBUG=1 nohup ./tools/xdj-panel/debug/relaunch.sh > /tmp/xdj_qemu.log 
 ```
 **Always launch as the user, never sudo** (a failed `sudo`/ptrace attach can kill qemu).
 
-Debug-launcher options: `XDJ_BOOT_DIR` (boot blobs dir, default `build/qemu`), `XDJ_SD=none`,
+Debug-launcher options: `XDJ_BOOT_DIR` (boot blobs dir, default `build/qemu`), `XDJ_SD` (`none`, or an SD image
+other than `build/qemu/nand.img`),
 `XDJ_SMP` (default 1), `XDJUSB` (image behind the `usbstick` drive), `XDJ_RUNTIME_DIR` (socket-mode
 `xdjctrl`/`xdjkey` chardevs instead of the `/tmp` files). Read by the QEMU device models
 themselves: `XDJ_BOOT_MEDIA=nand`, `XDJ_NAND_IMG`, `XDJ_PANELCOM_IMG`, `XDJ_UPDATE_TYPE`,

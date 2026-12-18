@@ -61,6 +61,7 @@ void xm_register(struct xm_module *m)
 }
 
 unsigned (*volatile xm_img_remap)(unsigned id);
+uint32_t (*volatile xm_playhead)(int deck, uint32_t stock_ms);
 
 uint32_t xm_now_ms(void)
 {

@@ -86,4 +86,9 @@ uint32_t xm_now_ms(void);   /* CLOCK_MONOTONIC in milliseconds */
  * set, so other mods can answer an image with another one (keys: Camelot key names). */
 extern unsigned (*volatile xm_img_remap)(unsigned id);
 
+/* ---- playhead ----
+ * When set: the position (ms) of the track deck panel 0 / 1 shows, given rbp's own for that deck.
+ * For mods that draw by position (waveform: smooth scrolling); set by fourdeck. */
+extern uint32_t (*volatile xm_playhead)(int deck, uint32_t stock_ms);
+
 #endif

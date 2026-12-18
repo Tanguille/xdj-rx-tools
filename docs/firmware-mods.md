@@ -24,6 +24,7 @@ Status: ✅ built and verified in the emulator · 🔬 researched (static analys
 | HOT CUE E-H on SHIFT + pads (opt-in) | ✅ emulator | getCue override around the stock hot-cue call (§10a) | done (real unit: works, 3.01) | — |
 | `keys` — Camelot key display (opt-in) | ✅ emulator (3.01) | name table swap, DB name detours, key-image remap (§10c) | done (real unit: works, 3.01) | — |
 | `folders` — [FOLDER] lists Contents | ✅ emulator | one branch (§7a) | done | — |
+| `fourdeck` — 4 DECK MODE (opt-in, experiment, not in a release) | 🔬 emulator only | two light decks + front-switch layers (§10d) | CPU on a unit unknown | real-unit test |
 | Large libraries (1000+ tracks) | 🔬 measured (§10b) | — | no memory limit hit | — |
 | OneLibrary | 🔬 later (nice to have) | mount-time `export.pdb` synthesis | medium | 2–3 weeks |
 
@@ -39,7 +40,8 @@ All addresses below are for the 2.21 `rbp` (sha256 `4f62aa71…`, [rbp-binary-in
 ## 1. Release 3.01: reproduce it from the official 2.21
 
 Release **3.01** = the official 2.21 image + the mods `exfat,fps,wav,waveform,flac,beatjump,keys,folders`, in that
-order. The build is **reproducible byte for byte**: the same inputs give the same `.UPD`.
+order. The build is **reproducible byte for byte**: the same inputs give the same `.UPD`. The MD5s
+below are for the 3.01 sources with the bookworm compiler (gcc 12.2): trixie gives other bytes.
 
 | File | MD5 |
 |---|---|
@@ -628,6 +630,25 @@ the stick changes; real exports store classic names ("Am") in `export.pdb`.
   2A, 5A, 8A, 9A, 11B (CLASSIC: A, Am, Cm, Ebm, Em, as stock); harmonic highlights unchanged.
 - GUI images can be dumped to PNG (and one replaced) with `tools/fw/gui-images.py` (§2 of
   docs/custom-firmware.md).
+
+## 10d. `fourdeck` — 4 DECK MODE 🔬 (experiment, emulator only)
+
+UTILITY → **4 DECK MODE** = **OFF (default)** / ON. With it on, the front DECK / LINE switches pick
+deck 1 or 3 and 2 or 4; a hidden deck plays on. The rear inputs can't be selected in this mode.
+- **Not four stock Players:** raising rbp's Player count (`*0x3753ac`) to 4 boots to a black screen:
+  each costs ~28.7 MiB and 3.2 MB stays free; with 3 the UI wasn't up after 4 minutes.
+- **`aux.c`:** decks 3 / 4 are one stock ReaderSource each (every codec rbp plays), decoded by our
+  thread into a 2 MiB ring. Test harness: the FIFO `/tmp/auxctl`.
+- **`layers.c`:** panel events (KeyManager slot `0x426cec`), LOAD (`0x50cc4`), an own MixerChannel
+  per deck summed before the master (`0x66328`), pickup for faders, EQ and tempo.
+- **`screen.c`:** the panel data of a side trades places on a switch; status block corrected after
+  `0xe2964`; a box in the title bar shows the hidden deck.
+- **Measured (emulator):** average audio callback 561 µs with two decks, 785 µs with four, of 1451 µs.
+- **Limits:** no jog, loops, sync or key lock on decks 3 / 4; after a LOAD on deck 3 / 4 the cue keys
+  of deck 1 / 2 are blocked until it loads again; tracks over 20 minutes lose their waveform while
+  hidden. rbp died twice at power-on in a slow emulator (cause unknown, guarded in `screen.c`).
+- Quick boot: `tools/fw/make-mod-sd.sh fourdeck`, then
+  `XDJ_SD=build/mod-sd/nand.img tools/xdj-panel/debug/relaunch.sh`.
 
 ## 10b. Large libraries (1000+ tracks) 🔬
 
