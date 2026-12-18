@@ -21,6 +21,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "fourdeck.h"
+#include "mix.h"
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -58,7 +59,7 @@ static struct aux {
     volatile uint32_t step;               /* playback rate, 16.16 */
     uint32_t frac;                        /* audio thread only */
     float g;                              /* audio thread only: smoothed gain */
-    volatile uint32_t underruns, clipped;
+    volatile uint32_t underruns;
     char want[0x318];                     /* load / cue / unload requests from the UI thread */
     volatile int want_load, want_cue, want_unload;
 } aux[NAUX];
@@ -92,18 +93,32 @@ static uint32_t total_frames(const struct aux *a)
 
 /* ---- audio thread ---- */
 
-void aux_mix(int d, float *out, int n)
+/* Adds the deck to out; 0 if it is silent */
+int aux_mix(int d, float *out, int n)
 {
     struct aux *a = &aux[d];
     float tgt = a->play ? a->gain : 0.0f, g = a->g;
-    if (!a->ready || (tgt == 0.0f && g < 1e-5f)) {
+    if (tgt - g < 2e-5f && g - tgt < 2e-5f)
+        g = tgt;                          /* the fade is over (-94 dB) */
+    if (!a->ready || (tgt == 0.0f && g == 0.0f)) {
         a->g = 0.0f;
-        return;
+        return 0;
     }
     uint32_t rd = a->rd, left = a->wr - rd, step = a->step, frac = a->frac;
-    int m = measuring;
+    uint32_t at = rd & (RING - 1), used = (frac + (uint32_t)n * step) >> 16;
+    const int16_t *s = a->ring + at * 2;
     __sync_synchronize();
-    for (int i = 0; i < n; i++) {
+    if (g == tgt && left >= used + 4 && at + used + 4 <= RING) {          /* nearly every block */
+        if (!frac && step == 65536 && !(n & 3))
+            mix_plain(out, s + 2, n, g);
+        else
+            frac = mix_speed(out, s, n, g, frac, step) & 0xffff;
+        a->frac = frac;
+        a->g = g;
+        a->rd = rd + used;
+        return 1;
+    }
+    for (int i = 0; i < n; i++) {         /* fades, the ring's seam, the end of what is decoded */
         if (left < 4) {                   /* 4-point interpolation reads rd .. rd+3 */
             if (a->wr >= total_frames(a))
                 a->play = 0;              /* end of track */
@@ -113,20 +128,10 @@ void aux_mix(int d, float *out, int n)
             break;
         }
         g += (tgt - g) * 0.005f;          /* ~4.5 ms: no click on play, pause or gain */
-        for (int c = 0; c < 2; c++) {
-            float y1 = a->ring[((rd + 1) & (RING - 1)) * 2 + c], v = y1;
-            if (frac) {                   /* Catmull-Rom */
-                float y0 = a->ring[(rd & (RING - 1)) * 2 + c];
-                float y2 = a->ring[((rd + 2) & (RING - 1)) * 2 + c];
-                float y3 = a->ring[((rd + 3) & (RING - 1)) * 2 + c], t = frac * (1.0f / 65536);
-                v = y1 + 0.5f * t * (y2 - y0 + t * (2 * y0 - 5 * y1 + 4 * y2 - y3
-                                                   + t * (3 * (y1 - y2) + y3 - y0)));
-            }
-            float s = out[2 * i + c] + v * g * (1.0f / 32768);
-            out[2 * i + c] = s;
-            if (m && (s > 1.0f || s < -1.0f))
-                a->clipped++;
-        }
+        int16_t y[8];
+        for (int j = 0; j < 8; j++)
+            y[j] = a->ring[(rd * 2 + j) & (RING * 2 - 1)];
+        mix_speed(out + 2 * i, y, 1, g, frac, 0);
         frac += step;
         rd += frac >> 16;
         left -= frac >> 16;
@@ -135,6 +140,7 @@ void aux_mix(int d, float *out, int n)
     a->frac = frac;
     a->g = g;
     a->rd = rd;
+    return 1;
 }
 
 static int (*render_orig)(void *, int, int);
@@ -338,9 +344,9 @@ static void command(char *l)
         xm_log("over budget: %u", over_budget);
         over_budget = 0;
         for (int d = 0; d < NAUX; d++)
-            xm_log("deck %d: ready %d play %d pos %u wr %u gain %d underruns %u clipped %u", d + 3,
+            xm_log("deck %d: ready %d play %d pos %u wr %u gain %d underruns %u", d + 3,
                    aux[d].ready, aux[d].play, aux[d].rd, aux[d].wr, (int)(aux[d].gain * 1000),
-                   aux[d].underruns, aux[d].clipped);
+                   aux[d].underruns);
         layers_stat();
         return;
     }

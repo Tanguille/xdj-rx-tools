@@ -643,7 +643,11 @@ deck 1 or 3 and 2 or 4; a hidden deck plays on. The rear inputs can't be selecte
   per deck summed before the master (`0x66328`), pickup for faders, EQ and tempo.
 - **`screen.c`:** the panel data of a side trades places on a switch; status block corrected after
   `0xe2964`; a box in the title bar shows the hidden deck.
-- **Measured (emulator):** average audio callback 561 µs with two decks, 785 µs with four, of 1451 µs.
+- **`mix.h`:** the audio loops in NEON (check: `mix-test.c`). A silent deck's strip sleeps after 1 s.
+- **Cost** per 64-frame block on the audio thread's core, counted with a QEMU plugin: 156,000
+  instructions with two decks, 156,500 with decks 3 / 4 loaded and paused, 200,000 with four playing,
+  203,000 with a tempo change. Pioneer's strip is most of it (8 EQ filters each). llvm-mca puts four
+  decks at 18 to 41 % of a Cortex-A9 core at 800 MHz, without cache misses: not a measurement.
 - **Limits:** no jog, loops, sync or key lock on decks 3 / 4; after a LOAD on deck 3 / 4 the cue keys
   of deck 1 / 2 are blocked until it loads again; tracks over 20 minutes lose their waveform while
   hidden. rbp died twice at power-on in a slow emulator (cause unknown, guarded in `screen.c`).

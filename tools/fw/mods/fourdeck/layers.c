@@ -27,6 +27,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "fourdeck.h"
+#include "mix.h"
 
 #include <string.h>
 
@@ -79,6 +80,7 @@ static int cue_on[NAUX];
 static volatile uint32_t load_ms[NAUX];   /* LOAD pressed for deck 3 / 4 at (0: not pending) */
 static void *strip[NAUX];
 static volatile int strips_ready;
+static volatile int touched[NAUX];        /* a strip control changed: the strip must run */
 static float buf[NAUX][2 * 512];
 
 static float fabs_(float f) { return f < 0 ? -f : f; }
@@ -100,6 +102,7 @@ static void set_strip(int ch, int c, float v)
         ((int (*)(void *, float))SET_TRIM)(s, v);
     else
         ((void (*)(void *, int, float))SET_EQ)(s, c - EQ_LOW, v);
+    touched[ch] = 1;
 }
 
 static void set_layer(int ch, int l)
@@ -169,6 +172,7 @@ static void aux_button(int ch, unsigned code)
         cue_on[ch] = !cue_on[ch];
         typedef void (*set_cue_fn)(void *, int);                    /* strip vtable slot 4 */
         F(F(strip[ch], 0, void *), 0x10, set_cue_fn)(strip[ch], cue_on[ch]);
+        touched[ch] = 1;
     }
 }
 
@@ -310,8 +314,23 @@ static int load_hook(void *dj, int deck, void *info)
 /* ---- audio thread ---- */
 
 static void (*master_orig)(void *, int);
+/* STRIP_INPUT calls a function per frame. With its gains at rest (source fade +0x248 off, ramps
+ * +0x1b0 and +0x100 done) it only multiplies by the source gain and the trim. */
+static void strip_input(void *s, const float *src, int frames)
+{
+    if (!F(s, 0x248, int) && F(s, 0x1b0, uint8_t) && F(s, 0x100, uint8_t))
+        mix_gain(F(s, 0x1c, float *), src, frames, &F(s, 0x198, float), &F(s, 0xe8, float));
+    else
+        ((void (*)(void *, const float *, int))STRIP_INPUT)(s, src, frames);
+}
+
+/*
+ * A strip costs the audio thread ten times what its deck does, so a silent one sleeps: 1 s after
+ * the last sound or change, when its EQ has rung out and its gain ramps have arrived.
+ */
 static void master_hook(void *master, int frames)
 {
+    static int awake[NAUX];               /* frames left to run */
     if (mode && strips_ready && frames <= 512)
         for (int d = 0; d < NAUX; d++) {
             void *s = strip[d], *ch = STRIP(d);
@@ -321,17 +340,25 @@ static void master_hook(void *master, int frames)
             if (F(s, 0x184, void *) != F(ch, 0x184, void *) || F(s, 0x180, int) != F(ch, 0x180, int)) {
                 F(s, 0x184, void *) = F(ch, 0x184, void *);
                 ((void (*)(void *, float))SET_XFADER)(s, F(ch, 0x180, float));
+                touched[d] = 1;
             }
-            ((void (*)(void *, int))SET_XSIDE)(s, F(ch, 0x178, int));
+            if (F(s, 0x178, int) != F(ch, 0x178, int)) {
+                ((void (*)(void *, int))SET_XSIDE)(s, F(ch, 0x178, int));
+                touched[d] = 1;
+            }
             F(s, 0x140, int) = F(ch, 0x140, int);
             memset(buf[d], 0, (size_t)frames * 8);
-            aux_mix(d, buf[d], frames);
-            ((void (*)(void *, const float *, int))STRIP_INPUT)(s, buf[d], frames);
+            int on = aux_mix(d, buf[d], frames);
+            if (on || touched[d]) {
+                touched[d] = 0;
+                awake[d] = 44100;
+            } else if (awake[d] <= 0)
+                continue;
+            awake[d] -= frames;
+            strip_input(s, buf[d], frames);
             ((void (*)(void *, int))STRIP_RENDER)(s, frames);
             for (int b = 0x20; b <= 0x24; b += 4) {          /* master bus, cue bus */
-                float *to = F(ch, b, float *), *from = F(s, b, float *);
-                for (int i = 0; i < frames * 2; i++)
-                    to[i] += from[i];
+                mix_add(F(ch, b, float *), F(s, b, float *), frames);
             }
         }
     master_orig(master, frames);

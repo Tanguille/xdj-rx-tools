@@ -23,7 +23,7 @@ void aux_cue(int d);
 void aux_tempo(int d, float rate);
 void aux_load(int d, const char *path);            /* queued: decoding thread opens it */
 void aux_unload(int d);                            /* queued: close the file, free the ring */
-void aux_mix(int d, float *out, int frames);       /* audio thread: adds the deck to out */
+int  aux_mix(int d, float *out, int frames);       /* audio thread: adds the deck to out, 0: silent */
 
 void layers_init(void);                            /* module init: hooks + UTILITY row */
 void layers_setup(void);                           /* decoding thread: builds the strips once */

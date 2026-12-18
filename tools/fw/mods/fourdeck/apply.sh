@@ -5,5 +5,5 @@
 #   tools/fw/mods/fourdeck/apply.sh UNPACKED OVERLAY
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-"$HERE/../preload/apply.sh" "$1" "$2" "$HERE/aux.c" "$HERE/layers.c" "$HERE/screen.c" "$HERE/fourdeck.h"
+"$HERE/../preload/apply.sh" "$1" "$2" "$HERE/aux.c" "$HERE/layers.c" "$HERE/screen.c" "$HERE/fourdeck.h" "$HERE/mix.h"
 echo "fourdeck: 4 DECK MODE row (experiment)"
