@@ -102,6 +102,9 @@ mkdir -p build && cd build
 [ -f build.ninja ] || ../configure --target-list=arm-softmmu --disable-werror --disable-docs --disable-tools --disable-sdl --disable-libssh
 pyvenv/bin/meson configure -Dlibssh=disabled >/dev/null
 ninja qemu-system-arm
+# -vnc (the app's screen) loads a keymap. With xkbcommon (usual on Linux) QEMU generates the
+# keymaps as a separate target; without it (macOS) it uses the source tree's and has no target.
+if ninja -t query update-keymaps >/dev/null 2>&1; then ninja update-keymaps; fi
 echo
 echo "built: $(pwd)/qemu-system-arm"
 echo "run:   qemu/watch.sh"

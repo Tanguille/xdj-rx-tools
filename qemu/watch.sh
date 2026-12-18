@@ -39,7 +39,11 @@ SMP="${XDJSMP:-2}"            # dual-core by default = real XDJ-RX config (boots
                              # and faster); the init script launches /root/pioneer/rbp.
                              # XDJSMP=1 boots single-core (launches the rbp_solo symlink ->
                              # SAME binary; a bit slower under TCG).
-DISPLAY_OPT="${XDJDISPLAY:-cocoa,zoom-to-fit=on,zoom-interpolation=on}"
+case "$(uname)" in
+  Darwin) DISPLAY_DEF="cocoa,zoom-to-fit=on,zoom-interpolation=on" ;;
+  *)      DISPLAY_DEF="gtk,zoom-to-fit=on" ;;
+esac
+DISPLAY_OPT="${XDJDISPLAY:-$DISPLAY_DEF}"
 # Network backend attached to the i.MX6 FEC (eth0); the firmware runs a DHCP client
 # on eth0 at boot. XDJNIC:
 #   auto (default) -- the LAN bridge if its socket_vmnet daemon is installed
@@ -50,7 +54,8 @@ DISPLAY_OPT="${XDJDISPLAY:-cocoa,zoom-to-fit=on,zoom-interpolation=on}"
 # QEMU runs as you in every mode (the root daemon owns the vmnet interface).
 XDJNIC="${XDJNIC:-auto}"
 if [ "$XDJNIC" = auto ]; then
-  IFN="$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')"
+  # macOS syntax; elsewhere it fails (no socket_vmnet there either), which must not end the script
+  IFN="$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}' || true)"
   XDJNIC=user
   for d in /var/run /opt/homebrew/var/run /usr/local/var/run; do
     [ -S "$d/socket_vmnet.bridged.$IFN" ] && { XDJNIC="$d/socket_vmnet.bridged.$IFN"; break; }

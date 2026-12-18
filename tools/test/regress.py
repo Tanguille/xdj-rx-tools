@@ -210,7 +210,8 @@ def main():
     try:
         if a.unit:
             fw = os.path.join(work, "fw")
-            subprocess.run(["cp", "-c", "-R", a.unit, fw], check=True)
+            clone = "-c" if sys.platform == "darwin" else "--reflink=auto"
+            subprocess.run(["cp", clone, "-R", a.unit, fw], check=True)
             log("== unit: cloned %s" % a.unit)
         else:
             log("== prep")
