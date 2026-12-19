@@ -30,8 +30,8 @@ cd "$(dirname "$0")/.."
 # The patches are diffs against this EXACT QEMU release; a different version's
 # files would not apply. The version is pinned and the tarball checksum verified
 # so the build is reproducible without vendoring the (huge) QEMU source tree.
-VER=11.1.0
-VER_SHA256=6ee1d1a61f68212476b27108c26da5f449dc09b626d42f8279ba0dc2e08fa858
+VER=11.1.4
+VER_SHA256=2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458
 SRC="${XDJ_QEMU_SRC:-build/qemu-src}"   # override to build elsewhere (e.g. a clean test tree)
 PATCHES="$PWD/qemu/patches"
 XDJ_SRC="$PWD/qemu/xdj"
@@ -102,6 +102,9 @@ mkdir -p build && cd build
 [ -f build.ninja ] || ../configure --target-list=arm-softmmu --disable-werror --disable-docs --disable-tools --disable-sdl --disable-libssh
 pyvenv/bin/meson configure -Dlibssh=disabled >/dev/null
 ninja qemu-system-arm
+# -vnc (the app's screen) loads a keymap. With xkbcommon (usual on Linux) QEMU generates the
+# keymaps as a separate target; without it (macOS) it uses the source tree's and has no target.
+if ninja -t query update-keymaps >/dev/null 2>&1; then ninja update-keymaps; fi
 echo
 echo "built: $(pwd)/qemu-system-arm"
 echo "run:   qemu/watch.sh"

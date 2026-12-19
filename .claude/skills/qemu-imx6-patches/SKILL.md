@@ -6,7 +6,7 @@ description: Understand and extend the XDJ-RX QEMU changes - the device models i
 # XDJ-RX QEMU: device models + patches
 
 All device behavior lives **qemu-side**; the firmware (kernel + `rbp`) is loaded byte-for-byte
-and **never patched**. Base: **QEMU 11.1.0** (checksum-pinned), machine **`-M sabrelite`**
+and **never patched**. Base: **QEMU 11.1.4** (checksum-pinned), machine **`-M sabrelite`**
 (i.MX6Q, Cortex-A9), booted as the real board (**SABRE-SD, MACH_TYPE 3980,
 `ATAG_REVISION=0x500`**) via a loader trampoline + hand-built ATAGs (`xdj prepare`, crate
 `crates/xdj-fw`).
@@ -44,7 +44,7 @@ qemu/xdj/            real source files -- EDIT THESE; synced to <qemu>/hw/arm/xd
   xdj-bootrom.c      i.MX6 boot ROM for NAND boot (XDJ_BOOT_ROM=1: FCB -> u-boot plugin/IVT/DCD ->
                      u-boot) + the MMDC (DDR calibration completes); docs/firmware-update-and-nand.md §4
   meson.build
-qemu/patches/        edits to stock QEMU files (diffs against pristine 11.1.0)
+qemu/patches/        edits to stock QEMU files (diffs against pristine 11.1.4)
 ```
 | patch | files | what |
 |---|---|---|
@@ -55,7 +55,7 @@ qemu/patches/        edits to stock QEMU files (diffs against pristine 11.1.0)
 | `05-macos-submillisecond-poll` | `util/qemu-timer.c` | whole-ms `poll` + `nanosleep` the remainder (no `ppoll` on macOS) |
 
 ## Build
-- `qemu/build-qemu.sh`: download + verify the tarball, extract `build/qemu-src/qemu-11.1.0`
+- `qemu/build-qemu.sh`: download + verify the tarball, extract `build/qemu-src/qemu-11.1.4`
   (`XDJ_QEMU_SRC` overrides the parent dir), apply `qemu/patches/*.patch` (recorded in
   `.xdj-patches`; a tree stamped with a different patch set is **re-extracted** automatically),
   **sync `qemu/xdj/*` → `hw/arm/xdj/`** (changed files only), configure
@@ -70,7 +70,7 @@ Edit the file in the build tree, then **regenerate that patch from pristine** �
 hunks (`/usr/bin/patch` here is Apple 2.0 and strict: a wrong `@@` count is a hard error that breaks
 every later patch). Each patch owns a fixed set of files (table above), so a patch is simply
 `diff -u <pristine>/<file> <tree>/<file>` over its files, with `a/`/`b/` labels, after the header
-prose. Pristine: `tar xf build/qemu-src/qemu-11.1.0.tar.xz -C /tmp/p qemu-11.1.0/<dirs>`.
+prose. Pristine: `tar xf build/qemu-src/qemu-11.1.4.tar.xz -C /tmp/p qemu-11.1.4/<dirs>`.
 New file group → new patch (keep one file in one patch).
 **Verify before committing:** fresh tarball + all patches + `qemu/xdj` sync == the live tree
 (`diff -rq` over `hw include util`), and a from-scratch build:

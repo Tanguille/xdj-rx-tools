@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."   # repo root
 Q=build/qemu
-QEMU=build/qemu-src/qemu-11.1.0/build/qemu-system-arm
+QEMU="${QEMU:-$(ls -t build/qemu-src/*/build/qemu-system-arm 2>/dev/null | head -1)}"      # newest build
 # Boot blobs (vmlinux/atags/tramp): XDJ_BOOT_DIR overrides build/qemu -- e.g. the output of
 # `xdj nand boot <nand-flash.img> <dir>` for a NAND boot (docs/firmware-update-and-nand.md).
 B="${XDJ_BOOT_DIR:-$Q}"
@@ -15,8 +15,9 @@ BOOT_ARGS=(-device loader,file="$B/vmlinux.bin",addr=0x10008000,force-raw=on
 # XDJ_BOOT_ROM=1 (an installed NAND unit): no loaders -- the emulated boot ROM boots the
 # unit's own u-boot from the NAND, which boots the kernel.
 [ "${XDJ_BOOT_ROM:-0}" != "0" ] && BOOT_ARGS=()
-# SD card: build/qemu/nand.img (the dev SD test bed) unless XDJ_SD=none (a NAND unit has none).
-SD_ARGS=(-drive if=none,id=xdjsd,file="$Q/nand.img",format=raw,snapshot=on)
+# SD card: build/qemu/nand.img (the dev SD test bed) unless XDJ_SD=none (a NAND unit has none) or
+# XDJ_SD=<image> (a modded copy, tools/fw/make-mod-sd.sh).
+SD_ARGS=(-drive if=none,id=xdjsd,file="${XDJ_SD:-$Q/nand.img}",format=raw,snapshot=on)
 [ "${XDJ_SD:-}" = "none" ] && SD_ARGS=()
 
 # Control sockets (opt-in). Set XDJ_RUNTIME_DIR to push panel controls over
@@ -46,11 +47,21 @@ else
   echo "relaunch: no USB image at $USBIMG -- booting without the usbstick backend" >&2
 fi
 
+# Window and host audio per OS; XDJDISPLAY / XDJAUDIO override them, as in qemu/watch.sh
+# (XDJAUDIO=none = silent).
+case "$(uname)" in
+  Darwin) DISPLAY_DEF="cocoa,zoom-to-fit=on"; AUDIO_DEF="coreaudio,timer-period=1451" ;;
+  *)      DISPLAY_DEF="gtk,zoom-to-fit=on";   AUDIO_DEF="pa,timer-period=1451" ;;
+esac
+AUDIO_OPT="${XDJAUDIO:-$AUDIO_DEF}"
+AUDIO_ARGS=()
+[ "$AUDIO_OPT" != "none" ] && AUDIO_ARGS=(-audio "$AUDIO_OPT")
+
 exec env XDJ_AUDIO_DEBUG=1 "$QEMU" \
   -M sabrelite -smp "${XDJ_SMP:-1}" -m 256 -no-reboot \
   -name "Pioneer XDJ-RX (inject/gdb)" \
-  -display cocoa,zoom-to-fit=on \
-  -audio coreaudio,timer-period=1451 \
+  -display "${XDJDISPLAY:-$DISPLAY_DEF}" \
+  ${AUDIO_ARGS[@]+"${AUDIO_ARGS[@]}"} \
   ${USB_ARGS[@]+"${USB_ARGS[@]}"} \
   -device usb-hub,bus=usb-bus.1,port=1,id=xdjhub \
   ${BOOT_ARGS[@]+"${BOOT_ARGS[@]}"} \
