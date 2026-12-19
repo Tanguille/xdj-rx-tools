@@ -329,7 +329,8 @@ static void (*detail_orig)(void);
 /* rbp's renderer once more, with side d's tables on its hidden deck */
 static int draw_hidden(void)
 {
-    static uint32_t none[6], table[NAUX][6];
+    static uint32_t table[NAUX][6];
+    static uint32_t none[WAVE_BLOCK / 4];  /* an empty deck: 0 entries, but the pointers behind them are read */
     uint32_t *rbps[NAUX], old[NAUX][5];
     static const uint8_t ST[5] = { 0x5c, 0x60, 0x6c, 0x74, 0x78 };
     struct hidden h[NAUX];

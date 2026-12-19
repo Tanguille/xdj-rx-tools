@@ -8,6 +8,10 @@
 #define U32(a)       (*(volatile uint32_t *)(uintptr_t)(a))
 #define STATUS(d)    (0x1824000u + (d) * 0xa0u)       /* status block the GUI draws from */
 #define SMALL_MAX    0x1000
+/* rbp's waveform block: 0x10 bytes and the beat grid, then pointers to the MARKS, BEATS and BARS arrays */
+#define MAX_BEATS    24000u
+#define WAVE_HEAD    (0x10 + 8 * MAX_BEATS)
+#define WAVE_BLOCK   (WAVE_HEAD + 12)
 
 extern struct side {
     volatile int shown, owner, title_dirty;

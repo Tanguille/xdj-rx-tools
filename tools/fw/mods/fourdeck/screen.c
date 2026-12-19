@@ -30,8 +30,6 @@
 
 /* panel data of side d */
 #define WAVE(d)      (0x28d78a0u + (d) * 0x2ee1cu)    /* +0 entries, +8 grid valid, +c beats, +10 {ms, beat} */
-#define MAX_BEATS    24000u
-#define WAVE_HEAD    (0x10 + 8 * MAX_BEATS)           /* then pointers to the three arrays below */
 #define MARKS(d)     (0x18a4518u + (d) * 0x62e080u)   /* 12 bytes per entry: cue marks */
 #define BEATS(d)     (0x27cfde0u + (d) * 540000u)     /* 1 per entry: beat marks */
 #define BARS(d)      F(WAVE(d), 0x2ee18, char *)      /* 2 per entry: height, colour */
@@ -95,7 +93,7 @@ static void trade_wave(struct side *s, int d)
     uint8_t *live = (uint8_t *)(uintptr_t)WAVE(d);
     uint8_t *to[3] = { (uint8_t *)(uintptr_t)MARKS(d), (uint8_t *)(uintptr_t)BEATS(d), (uint8_t *)BARS(d) };
     uint32_t n = U32(WAVE(d)), m = s->entries;
-    if (!s->head && !(s->head = calloc(1, WAVE_HEAD + 12))) {
+    if (!s->head && !(s->head = calloc(1, WAVE_BLOCK))) {
         U32(WAVE(d)) = U32(WAVE(d) + 8) = U32(WAVE(d) + 0xc) = 0;
         return;
     }
