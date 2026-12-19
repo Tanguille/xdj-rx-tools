@@ -342,6 +342,8 @@ static int draw_hidden(void)
     }
     if (!any || !TABLE(0))                /* rbp fills the tables in its first frame */
         return 0;
+    if (pthread_mutex_trylock(&screen_status_lock) != 0)
+        return -1;                       /* reuse the last rows while the UI publishes */
     for (int d = 0; d < NAUX; d++) {
         rbps[d] = TABLE(d);
         memcpy(table[d], rbps[d], sizeof(table[d]));
@@ -359,11 +361,17 @@ static int draw_hidden(void)
     xm_view = 1;
     detail_orig();
     xm_view = 0;
+    for (int d = 0; d < NAUX; d++) {
+        for (int i = 0; i < 5; i++)
+            U32(STATUS(d) + ST[i]) = old[d][i];
+        screen_trade_overview(d);
+        TABLE(d) = rbps[d];
+    }
+    pthread_mutex_unlock(&screen_status_lock);
     struct px p;
     if (lock_px(CANVAS_SURF, &p)) {
         for (int d = 0; d < NAUX; d++) {
-            /* rbp's UI thread may have renewed the status block before the renderer read it: then
-             * the row would jump to the other deck's position for a frame. Keep the last one. */
+            /* Keep the last row if the render did not reach the requested offset. */
             float zoom = F(0x10f0208u + d * 0x20u, 0x18, float);
             int32_t want = zoom > 0.1f ? (int32_t)(h[d].pos * 0.15f / zoom) : 0;
             int32_t off = (int32_t)F(0x10f0208u + d * 0x20u, 0x0c, uint32_t) - want;
@@ -373,12 +381,6 @@ static int draw_hidden(void)
                 keep_low(p.at + d * SIDE_ROWS * p.stride, p.stride, low_rows + d * LOW * CANVAS_W);
         }
         unlock_px(CANVAS_SURF);
-    }
-    for (int d = 0; d < NAUX; d++) {
-        for (int i = 0; i < 5; i++)
-            U32(STATUS(d) + ST[i]) = old[d][i];
-        screen_trade_overview(d);
-        TABLE(d) = rbps[d];
     }
     return 1;
 }
@@ -402,10 +404,13 @@ static void detail_hook(void)
     if (!low_rows || !CANVAS_SURF)
         any = 0;
     else if (hiding != drawn || (int32_t)(now - next_ms) >= 0) {
-        drawn = hiding;
-        any = (uint32_t)draw_hidden();
-        uint32_t took = xm_now_ms() - now;
-        next_ms = now + 5 * took;
+        int rendered = draw_hidden();
+        if (rendered >= 0) {
+            drawn = hiding;
+            any = (uint32_t)rendered;
+            uint32_t took = xm_now_ms() - now;
+            next_ms = now + 5 * took;
+        }
     }
     detail_orig();
     struct px p;

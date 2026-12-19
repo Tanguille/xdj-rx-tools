@@ -68,6 +68,7 @@ static const unsigned short CTL_CODE[NCTL] = { 0x5011, 0x5007, 0x500a, 0x5009, 0
 
 static const char *const OFF_ON[] = { "OFF", "ON" };
 static volatile int mode;
+static int layers_available;
 static volatile int layer[NAUX];          /* 1 = the channel's controls drive deck 3 / 4 */
 static volatile int at_line[NAUX];        /* where the switch is, whatever the mode */
 static struct ctl {
@@ -79,7 +80,7 @@ static unsigned short pressed[8];         /* codes pressed on deck 3/4 (release 
 static unsigned char pressed_ch[8];
 static int cue_on[NAUX];
 static void *strip[NAUX];
-static volatile int strips_ready;
+static int strips_ready;
 static volatile int touched[NAUX];        /* a strip control changed: the strip must run */
 static float buf[NAUX][2 * 512];
 
@@ -214,7 +215,7 @@ void layers_cycle(int d)
 
 int layers_on(void) { return mode; }
 int layers_visible(int d) { return layer[d]; }
-int layers_strips_ready(void) { return strips_ready; }
+int layers_strips_ready(void) { return __atomic_load_n(&strips_ready, __ATOMIC_ACQUIRE); }
 
 /* Keys that store or recall cues of the track deck 1 / 2's UI holds */
 static int cue_key(unsigned code)
@@ -295,26 +296,20 @@ static int mute_hook(void *dj, int deck, int on)
     return mute_orig(dj, deck, on);
 }
 
-static uint32_t load_id[NAUX][2];
-static volatile int report[NAUX];
-
-void layers_loaded(int d, int ok)         /* decoding thread */
+void layers_loaded(int d, int ok, uint32_t id0, uint32_t id1)      /* decoding thread */
 {
-    if (!report[d])
-        return;
-    report[d] = 0;
     void *cb = F(PLAYER(d), 0x130, void *);
     typedef void (*result_fn)(void *, int, int, uint32_t, uint32_t);
     /* rbp's player first reports its four cache blocks (3.75 s each): without them the UI keeps
      * waiting for the track and refuses the channel's next LOAD */
     typedef void (*cached_fn)(void *, int, int, uint32_t, uint32_t, int, int);
     for (int n = 1; cb && ok && n <= 4; n++) {
-        F(F(cb, 0, void *), 0x18, cached_fn)(cb, 0, d, load_id[d][0], load_id[d][1], n, n * 165375);
+        F(F(cb, 0, void *), 0x18, cached_fn)(cb, 0, d, id0, id1, n, n * 165375);
         typedef void (*blocks_fn)(void *, int, int, int);
         F(F(cb, 0, void *), 0x20, blocks_fn)(cb, 0, d, n);
     }
     if (cb)                               /* queues itself to the UI thread; -2 = cannot open */
-        F(F(cb, 0, void *), 0xc, result_fn)(cb, ok ? 0 : -2, d, load_id[d][0], load_id[d][1]);
+        F(F(cb, 0, void *), 0xc, result_fn)(cb, ok ? 0 : -2, d, id0, id1);
 }
 
 /*
@@ -390,10 +385,7 @@ static int load_hook(void *dj, int deck, void *info)
     }
     screen_load(deck, 1);
     load_phase[deck] = IDLE;
-    load_id[deck][0] = F(info, 0x318, uint32_t);
-    load_id[deck][1] = F(info, 0x31c, uint32_t);
-    report[deck] = 1;
-    aux_load(deck, info);                 /* PathInfo starts with the path */
+    aux_load(deck, info, F(info, 0x318, uint32_t), F(info, 0x31c, uint32_t));
     static const unsigned short OWNED[] = { 0x328, 0x334, 0x33c, 0x344 };
     for (int i = 0; i < 4; i++)           /* arrays the Player thread would have freed */
         if (F(info, OWNED[i], void *))
@@ -421,7 +413,7 @@ static void strip_input(void *s, const float *src, int frames)
 static void master_hook(void *master, int frames)
 {
     static int awake[NAUX];               /* frames left to run */
-    if (mode && strips_ready && frames <= 512)
+    if (mode && aux_block_uses_strips() && frames <= 512)
         for (int d = 0; d < NAUX; d++) {
             void *s = strip[d], *ch = STRIP(d);
             if (!aux_loaded(d))
@@ -486,7 +478,7 @@ void layers_stat(void)
 
 void layers_setup(void)
 {
-    if (strips_ready || !mode || !MIXER)
+    if (layers_strips_ready() || !mode || !MIXER)
         return;
     int n = 512;                          /* the most master_hook passes: blocks may grow */
     for (int d = 0; d < NAUX; d++) {
@@ -506,13 +498,14 @@ void layers_setup(void)
     }
     /* the constructor reset channel 2's LINE/PHONO relay: put it back */
     ((void (*)(int, int))EXT_RELAY)(4, F(STRIP(1), 0x25c, int));
-    __sync_synchronize();
-    strips_ready = 1;
+    __atomic_store_n(&strips_ready, 1, __ATOMIC_RELEASE);
     xm_log("4 deck mode: strips ready (%d frames)", n);
 }
 
 void layers_mode(int on)
 {
+    if (!__atomic_load_n(&layers_available, __ATOMIC_ACQUIRE))
+        return;
     mode = on;
     for (int d = 0; d < NAUX; d++) {
         if (!on) {
@@ -540,6 +533,8 @@ void layers_init(void)
     if (!master_orig || !load_orig || !mute_orig || !has_track_orig || !length_orig || !track_length_orig
         || !screen_init())
         return;
-    xm_patch32(EVENT_SLOT, EVENT_FN, (uint32_t)(uintptr_t)event_hook);
+    if (!xm_patch32(EVENT_SLOT, EVENT_FN, (uint32_t)(uintptr_t)event_hook))
+        return;
+    __atomic_store_n(&layers_available, 1, __ATOMIC_RELEASE);
     xm_menu_add("4 DECK MODE", OFF_ON, 2, "fourdeck", 0, layers_mode);
 }

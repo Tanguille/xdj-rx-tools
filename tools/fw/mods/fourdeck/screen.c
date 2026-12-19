@@ -284,6 +284,17 @@ static uint32_t engine_ms(int d)
     return PLAYENGINE ? ((uint32_t (*)(void *, int))0x44150u)(PLAYENGINE, d) : 0;
 }
 
+pthread_mutex_t screen_status_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* The stock UI publishes both status blocks after status_hook returns. */
+static void (*publish_status_orig)(void);
+static void publish_status_hook(void)
+{
+    pthread_mutex_lock(&screen_status_lock);
+    publish_status_orig();
+    pthread_mutex_unlock(&screen_status_lock);
+}
+
 static uint32_t (*status_orig)(int, char *);
 static uint32_t status_hook(int d, char *st)
 {
@@ -498,6 +509,7 @@ int screen_init(void)
         { 0xe2104, 0xe92d4038, 0xe1a04000, (void *)new_grid_hook, &new_grid },
         { TITLE_FN, 0xe92d47f0, 0xe1a04000, (void *)title_hook, &title_orig },
         { STATUS_FN, 0xe92d41f0, 0xe1a04000, (void *)status_hook, &status_orig },
+        { 0xe49ac, 0xe92d41f0, 0xe3a00000, (void *)publish_status_hook, &publish_status_orig },
         { 0xe17a4, 0xe92d45f0, 0xe24dd00c, (void *)message_hook, &message_orig },
         { 0x24b6f0, 0xe92d4010, 0xe1a04000, (void *)view_state_hook, &view_state_orig },
         { 0x1655b0, 0xe92d45f0, 0xe1a07000, (void *)after_data_hook, &after_data_orig },

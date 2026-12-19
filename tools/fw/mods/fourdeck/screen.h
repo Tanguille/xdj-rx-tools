@@ -5,6 +5,8 @@
 
 #include "fourdeck.h"
 
+#include <pthread.h>
+
 #define U32(a)       (*(volatile uint32_t *)(uintptr_t)(a))
 #define STATUS(d)    (0x1824000u + (d) * 0xa0u)       /* status block the GUI draws from */
 #define SMALL_MAX    0x1000
@@ -32,6 +34,7 @@ struct hidden {
     int loaded, playing;
     uint32_t pos, len;                    /* ms */
 };
+extern pthread_mutex_t screen_status_lock;
 struct hidden screen_hidden(int d);
 void screen_trade_overview(int d);        /* overview + length only: the waveform mod knows a track by them */
 

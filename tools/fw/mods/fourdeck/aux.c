@@ -50,26 +50,44 @@
 
 extern void _ZdlPv(void *p);              /* rbp frees the ReaderSource's parts itself: same allocator */
 
+enum { PCM_READY = 1u, PCM_MIXING = 2u };
+enum request_kind { NO_REQUEST, LOAD, UNLOAD };
+
+struct request {
+    enum request_kind kind;
+    uint32_t generation, id[2];
+    int notify;
+    char path[0x318];
+};
+
 static struct aux {
     int16_t *ring;
     volatile uint32_t rd, wr;             /* track frame being played / decoded up to */
     void *src;
     volatile uint32_t total;              /* frames; 0: nothing loaded */
-    volatile int ready, play;
+    uint32_t pcm;                        /* ready to read, audio thread reading */
+    volatile int play;
     volatile float gain;
     volatile uint32_t step;               /* playback rate, 16.16 */
     uint32_t frac;                        /* audio thread only */
     float g;                              /* audio thread only: smoothed gain */
     volatile uint32_t underruns;
-    char want[0x318];                     /* load / cue / unload requests from the UI thread */
-    volatile int want_load, want_cue, want_unload;
+    struct request want;                 /* protected by want_lock */
+    uint32_t seek_frame;
+    int seek_pending, seek_pause;
+    int quiescing;                        /* decoder only: do not refill until the reset */
 } aux[NAUX];
 
 static volatile uint32_t blocks;
-static pthread_mutex_t want_lock = PTHREAD_MUTEX_INITIALIZER;   /* want[]: UI and decoder threads */
-static volatile int measuring;            /* timing stats: only once the test harness asks */
-static struct stat_us { uint32_t n, sum, max; } s_cb, s_render, s_aux;
-static volatile uint32_t over_budget;
+static pthread_mutex_t want_lock = PTHREAD_MUTEX_INITIALIZER;
+static int block_uses_strips;              /* audio thread only */
+static int measuring;                     /* timing stats start when the test harness asks */
+static struct timing {
+    struct stat_us { uint32_t n, sum, max; } callback, render, aux;
+    uint32_t over_budget;
+} timing, snapshot;
+enum { TIMING_IDLE, TIMING_REQUESTED, TIMING_READY };
+static int timing_state;
 
 static uint32_t now_us(void)
 {
@@ -140,47 +158,53 @@ static void find_readers(void)
 
 /* ---- audio thread ---- */
 
-/* Adds the deck to out; 0 if it is silent */
-int aux_mix(int d, float *out, int n)
+static int mix_ready(struct aux *a, float *out, int n)
 {
-    struct aux *a = &aux[d];
-    if (a->play && !hurry && a->wr - a->rd < LOW_FRAMES && a->wr < a->total)
+    int playing = a->play;
+    if (playing && !hurry && a->wr - a->rd < LOW_FRAMES && a->wr < a->total)
         decoder_hurry(1);
-    float tgt = a->play ? a->gain : 0.0f, g = a->g;
+    float tgt = playing ? a->gain : 0.0f, g = a->g;
     if (tgt - g < 2e-5f && g - tgt < 2e-5f)
         g = tgt;                          /* the fade is over (-94 dB) */
-    if (!a->ready || (tgt == 0.0f && g == 0.0f)) {
+    int audible = tgt != 0.0f || g != 0.0f;
+    if (!playing && !audible) {
         a->g = 0.0f;
         return 0;
     }
     uint32_t rd = a->rd, left = a->wr - rd, step = a->step, frac = a->frac;
-    uint32_t at = rd & (RING - 1), used = (frac + (uint32_t)n * step) >> 16;
+    uint32_t at = rd & (RING - 1), advance = frac + (uint32_t)n * step, used = advance >> 16;
     const int16_t *s = a->ring + at * 2;
     __sync_synchronize();
-    if (g == tgt && left >= used + 4 && at + used + 4 <= RING) {          /* nearly every block */
-        if (!frac && step == 65536 && !(n & 3))
-            mix_plain(out, s + 2, n, g);
-        else
-            frac = mix_speed(out, s, n, g, frac, step) & 0xffff;
-        a->frac = frac;
+    if (g == tgt && left >= used + 4 && (!audible || at + used + 4 <= RING)) {
+        if (audible) {
+            if (!frac && step == 65536 && !(n & 3))
+                mix_plain(out, s + 2, n, g);
+            else
+                mix_speed(out, s, n, g, frac, step);
+        }
+        a->frac = advance & 0xffff;
         a->g = g;
         a->rd = rd + used;
-        return 1;
+        return audible;
     }
+    int mixed = 0;
     for (int i = 0; i < n; i++) {         /* fades, the ring's seam, the end of what is decoded */
         if (left < 4) {                   /* 4-point interpolation reads rd .. rd+3 */
-            if (a->wr >= total_frames(a))
-                a->play = 0;              /* end of track */
+            if (a->wr >= a->total)
+                a->play = 0;
             else
                 a->underruns++;
             g = 0.0f;
             break;
         }
-        g += (tgt - g) * 0.005f;          /* ~4.5 ms: no click on play, pause or gain */
-        int16_t y[8];
-        for (int j = 0; j < 8; j++)
-            y[j] = a->ring[(rd * 2 + j) & (RING * 2 - 1)];
-        mix_speed(out + 2 * i, y, 1, g, frac, 0);
+        if (audible) {
+            g += (tgt - g) * 0.005f;      /* ~4.5 ms: no click on play, pause or gain */
+            int16_t y[8];
+            for (int j = 0; j < 8; j++)
+                y[j] = a->ring[(rd * 2 + j) & (RING * 2 - 1)];
+            mix_speed(out + 2 * i, y, 1, g, frac, 0);
+            mixed = 1;
+        }
         frac += step;
         rd += frac >> 16;
         left -= frac >> 16;
@@ -189,24 +213,40 @@ int aux_mix(int d, float *out, int n)
     a->frac = frac;
     a->g = g;
     a->rd = rd;
-    return 1;
+    return mixed;
 }
+
+/* Claim before reading any ring state so a stalled callback cannot outlive its buffer. */
+int aux_mix(int d, float *out, int n)
+{
+    struct aux *a = &aux[d];
+    if (!(__atomic_load_n(&a->pcm, __ATOMIC_RELAXED) & PCM_READY))
+        return 0;
+    uint32_t pcm = __atomic_fetch_or(&a->pcm, PCM_MIXING, __ATOMIC_ACQUIRE);
+    int mixed = pcm & PCM_READY ? mix_ready(a, out, n) : 0;
+    __atomic_fetch_and(&a->pcm, ~PCM_MIXING, __ATOMIC_RELEASE);
+    return mixed;
+}
+
+int aux_block_uses_strips(void) { return block_uses_strips; }
 
 static int (*render_orig)(void *, int, int);
 static int render_hook(void *engine, int dev_frames, int eng_frames)
 {
-    int m = measuring;
+    int m = __atomic_load_n(&measuring, __ATOMIC_RELAXED);
     uint32_t t0 = m ? now_us() : 0;
+    block_uses_strips = layers_strips_ready() && eng_frames <= 512;
     int r = render_orig(engine, dev_frames, eng_frames);
     uint32_t t1 = m ? now_us() : 0;
-    for (int d = 0; d < NAUX; d++) {
-        float *buf = SOURCE_BUF(d);
-        if (buf && !layers_strips_ready())
-            aux_mix(d, buf, eng_frames);
-    }
+    if (!block_uses_strips)
+        for (int d = 0; d < NAUX; d++) {
+            float *buf = SOURCE_BUF(d);
+            if (buf)
+                aux_mix(d, buf, eng_frames);
+        }
     if (m) {
-        count(&s_render, t1 - t0);
-        count(&s_aux, now_us() - t1);
+        count(&timing.render, t1 - t0);
+        count(&timing.aux, now_us() - t1);
     }
     blocks++;
     return r;
@@ -215,16 +255,20 @@ static int render_hook(void *engine, int dev_frames, int eng_frames)
 static void (*callback_orig)(void *, void *, int, void *, int, int);
 static void callback_hook(void *self, void *in, int nin, void *out, int nout, int frames)
 {
-    if (!measuring) {
-        callback_orig(self, in, nin, out, nout, frames);
-        return;
-    }
-    uint32_t t0 = now_us();
+    int m = __atomic_load_n(&measuring, __ATOMIC_RELAXED);
+    uint32_t t0 = m ? now_us() : 0;
     callback_orig(self, in, nin, out, nout, frames);
+    if (!m)
+        return;
     uint32_t us = now_us() - t0;
-    count(&s_cb, us);
+    count(&timing.callback, us);
     if (us > (uint32_t)frames * 1000000u / 44100u)
-        over_budget++;
+        timing.over_budget++;
+    if (__atomic_load_n(&timing_state, __ATOMIC_ACQUIRE) == TIMING_REQUESTED) {
+        snapshot = timing;
+        memset(&timing, 0, sizeof(timing));
+        __atomic_store_n(&timing_state, TIMING_READY, __ATOMIC_RELEASE);
+    }
 }
 
 /* ---- decoder / control thread ---- */
@@ -235,19 +279,22 @@ static void msleep(int ms)
     nanosleep(&ts, 0);
 }
 
-/* Take the deck away from the audio thread: after two more blocks it has seen ready = 0. */
-static void quiesce(struct aux *a)
+/* Leave the reset pending while the audio thread still owns the ring. */
+static int prepare_change(struct aux *a, int pause)
 {
-    a->ready = 0;
-    __sync_synchronize();
-    uint32_t b = blocks;
-    for (int i = 0; i < 50 && blocks - b < 2; i++)
-        msleep(1);
+    if (!a->quiescing) {
+        a->quiescing = 1;
+        if (pause) {
+            a->play = 0;
+            if (__atomic_load_n(&a->pcm, __ATOMIC_RELAXED) & PCM_READY)
+                msleep(30);              /* let the existing fade finish */
+        }
+    }
+    return !(__atomic_fetch_and(&a->pcm, ~PCM_READY, __ATOMIC_ACQ_REL) & PCM_MIXING);
 }
 
 static void eject(struct aux *a)
 {
-    quiesce(a);
     a->play = 0;
     a->total = 0;
     if (a->src) {
@@ -261,10 +308,6 @@ static void load(int d, const char *path)
 {
     struct aux *a = &aux[d];
     static uint32_t info[PATHINFO_SIZE / 4];
-    if (a->play && a->ready) {            /* loading over a playing deck: fade out first */
-        a->play = 0;
-        msleep(30);
-    }
     eject(a);
     if (!a->ring && !(a->ring = malloc(RING * 4))) {
         xm_log("deck %d: no memory", d + 3);
@@ -295,11 +338,11 @@ static void load(int d, const char *path)
 static int fill(struct aux *a)
 {
     static float f[CHUNK * 2];
-    if (!a->src)
+    if (!a->src || a->quiescing)
         return 0;
     uint32_t total = total_frames(a), wr = a->wr, n = CHUNK;
     if (wr >= total || wr - a->rd > RING - CHUNK) {
-        a->ready = 1;
+        __atomic_fetch_or(&a->pcm, PCM_READY, __ATOMIC_RELEASE);
         return 0;
     }
     if (n > total - wr)
@@ -317,19 +360,18 @@ static int fill(struct aux *a)
     __sync_synchronize();
     a->wr = wr + n;
     if (a->wr - a->rd > 44100)
-        a->ready = 1;                     /* 1 s ahead is enough to start */
+        __atomic_fetch_or(&a->pcm, PCM_READY, __ATOMIC_RELEASE);  /* 1 s ahead is enough to start */
     return 1;
 }
 
-static void show(const char *name, struct stat_us *s)
+static void show(const char *name, const struct stat_us *s)
 {
     xm_log("%s: avg %u us, max %u us, %u blocks", name, s->n ? s->sum / s->n : 0, s->max, s->n);
-    memset(s, 0, sizeof(*s));
 }
 
 /* ---- requests from other threads (layers.c) ---- */
 
-int aux_loaded(int d) { return aux[d].src != 0; }
+int aux_loaded(int d) { return aux[d].total != 0; }
 int aux_position(int d, uint32_t *pos_ms, uint32_t *len_ms)
 {
     uint32_t total = aux[d].total, rd = aux[d].rd;
@@ -341,44 +383,90 @@ float aux_rate(int d) { return aux[d].step / 65536.0f; }
 int aux_playing(int d) { return aux[d].play; }
 void aux_play(int d, int on) { aux[d].play = on; }
 void aux_tempo(int d, float rate) { aux[d].step = (uint32_t)(rate * 65536.0f); }
-void aux_cue(int d) { aux[d].play = 0; aux[d].want_cue = 1; }
-void aux_load(int d, const char *path)
+static void queue_seek(int d, uint32_t frame, int pause)
 {
+    struct aux *a = &aux[d];
     pthread_mutex_lock(&want_lock);
-    strncpy(aux[d].want, path, sizeof(aux[d].want) - 1);
-    aux[d].want_load = 1;
-    aux[d].want_unload = 0;
+    a->seek_frame = frame;
+    a->seek_pause = pause;
+    a->seek_pending = 1;
+    if (pause)
+        a->play = 0;
     pthread_mutex_unlock(&want_lock);
 }
+
+void aux_cue(int d) { queue_seek(d, 0, 1); }
+
+static void queue_load(int d, const char *path, int notify, uint32_t id0, uint32_t id1)
+{
+    struct request *want = &aux[d].want;
+    pthread_mutex_lock(&want_lock);
+    want->generation++;
+    want->kind = notify && !layers_on() ? UNLOAD : LOAD;
+    want->notify = notify;
+    want->id[0] = id0;
+    want->id[1] = id1;
+    strncpy(want->path, path, sizeof(want->path) - 1);
+    want->path[sizeof(want->path) - 1] = 0;
+    pthread_mutex_unlock(&want_lock);
+}
+
+void aux_load(int d, const char *path, uint32_t id0, uint32_t id1)
+{
+    queue_load(d, path, 1, id0, id1);
+}
+
 /* Close the file (so USB STOP can unmount) and give the ring's 2 MiB back. */
-void aux_unload(int d) { aux[d].play = 0; aux[d].want_unload = 1; }
+void aux_unload(int d)
+{
+    struct aux *a = &aux[d];
+    pthread_mutex_lock(&want_lock);
+    a->play = 0;
+    a->seek_pending = 0;
+    a->want.generation++;
+    a->want.kind = UNLOAD;               /* retain the pending LOAD's id to report cancellation */
+    pthread_mutex_unlock(&want_lock);
+}
 
 static void requests(int d)
 {
     struct aux *a = &aux[d];
-    if (a->want_load) {
-        char path[sizeof(a->want)];
-        pthread_mutex_lock(&want_lock);
-        memcpy(path, a->want, sizeof(path));
-        a->want_load = 0;
-        pthread_mutex_unlock(&want_lock);
-        load(d, path);
-        if (!a->want_load)                /* a newer LOAD reports for both */
-            layers_loaded(d, a->src != 0);
-    }
-    if (a->want_unload) {
-        a->want_unload = 0;
-        msleep(30);                       /* the fade-out has ended */
+    pthread_mutex_lock(&want_lock);
+    int pending = a->want.kind != NO_REQUEST || a->seek_pending;
+    int pause = a->want.kind != NO_REQUEST || a->seek_pause;
+    pthread_mutex_unlock(&want_lock);
+    if (!pending || !prepare_change(a, pause))
+        return;
+
+    pthread_mutex_lock(&want_lock);
+    struct request request = a->want;
+    uint32_t seek_frame = a->seek_frame;
+    if (request.kind == NO_REQUEST)
+        a->seek_pending = 0;
+    pthread_mutex_unlock(&want_lock);
+
+    a->g = 0.0f;
+    a->frac = 0;
+    if (request.kind == LOAD)
+        load(d, request.path);
+    else if (request.kind == UNLOAD) {
         eject(a);
         free(a->ring);
         a->ring = 0;
+    } else if (a->src)
+        a->rd = a->wr = seek_frame < a->total ? seek_frame : a->total;
+
+    pthread_mutex_lock(&want_lock);
+    /* Commit the result before notifying the UI. A replacement or cancellation owns its ids. */
+    int current = request.generation == a->want.generation;
+    if (current) {
+        a->want.kind = NO_REQUEST;
+        a->want.notify = 0;
     }
-    if (a->want_cue) {                    /* back to the start (the only cue point so far) */
-        a->want_cue = 0;
-        msleep(30);                       /* the 4.5 ms fade-out has ended */
-        quiesce(a);
-        a->rd = a->wr = 0;
-    }
+    a->quiescing = !current || a->seek_pending;
+    pthread_mutex_unlock(&want_lock);
+    if (current && request.notify)
+        layers_loaded(d, request.kind == LOAD && a->src, request.id[0], request.id[1]);
 }
 
 static void command(char *l)
@@ -387,15 +475,22 @@ static void command(char *l)
     int n = 0;
     sscanf(l, "%15s %d %255[^\n]", verb, &n, arg);
     if (!strcmp(verb, "stat")) {
-        measuring = 1;
-        show("callback", &s_cb);
-        show("stock render", &s_render);
-        show("aux mix", &s_aux);
-        xm_log("over budget: %u", over_budget);
-        over_budget = 0;
+        __atomic_store_n(&measuring, 1, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&timing_state, __ATOMIC_ACQUIRE) == TIMING_IDLE)
+            __atomic_store_n(&timing_state, TIMING_REQUESTED, __ATOMIC_RELEASE);
+        for (int i = 0; i < 50 && __atomic_load_n(&timing_state, __ATOMIC_ACQUIRE) != TIMING_READY; i++)
+            msleep(1);
+        if (__atomic_load_n(&timing_state, __ATOMIC_ACQUIRE) == TIMING_READY) {
+            show("callback", &snapshot.callback);
+            show("stock render", &snapshot.render);
+            show("aux mix", &snapshot.aux);
+            xm_log("over budget: %u", snapshot.over_budget);
+            __atomic_store_n(&timing_state, TIMING_IDLE, __ATOMIC_RELEASE);
+        }
         for (int d = 0; d < NAUX; d++)
             xm_log("deck %d: ready %d play %d pos %u wr %u gain %d underruns %u", d + 3,
-                   aux[d].ready, aux[d].play, aux[d].rd, aux[d].wr, (int)(aux[d].gain * 1000),
+                   !!(__atomic_load_n(&aux[d].pcm, __ATOMIC_RELAXED) & PCM_READY),
+                   aux[d].play, aux[d].rd, aux[d].wr, (int)(aux[d].gain * 1000),
                    aux[d].underruns);
         layers_stat();
         xm_log("stat end");
@@ -413,7 +508,7 @@ static void command(char *l)
     }
     struct aux *a = &aux[n - 3];
     if (!strcmp(verb, "load"))
-        load(n - 3, arg);
+        queue_load(n - 3, arg, 0, 0, 0);
     else if (!strcmp(verb, "play"))
         a->play = 1;
     else if (!strcmp(verb, "pause"))
@@ -423,10 +518,10 @@ static void command(char *l)
     else if (!strcmp(verb, "tempo"))
         aux_tempo(n - 3, atoi(arg) / 1000.0f);
     else if (!strcmp(verb, "eject"))
-        eject(a);
+        aux_unload(n - 3);
     else if (!strcmp(verb, "seek") && a->src) {
-        quiesce(a);
-        a->rd = a->wr = (uint32_t)atoi(arg) * 44100u;
+        unsigned long sec = strtoul(arg, 0, 10);
+        queue_seek(n - 3, sec > UINT32_MAX / 44100u ? UINT32_MAX : (uint32_t)sec * 44100u, 0);
     }
     xm_log("aux: %s %d %s@%u", verb, n, arg, blocks);
 }
@@ -451,6 +546,7 @@ static void *worker(void *arg)
             line[len] = 0;
             len = 0;
             command(line);
+            break;                       /* handle the request before reading the next command */
         }
         int busy = 0, low = 0, playing_low = 0;
         for (int d = 0; d < NAUX; d++)
@@ -485,6 +581,11 @@ XM_MODULE(fourdeck)
     callback_orig = xm_detour(CALLBACK, 0xe92d47f0, 0xe1a09003, callback_hook);
     if (!render_orig || !callback_orig)
         return;
+    int err = pthread_create(&t, 0, worker, 0);
+    if (err) {
+        xm_log("4 deck mode: decoder start failed (%d)", err);
+        return;
+    }
+    pthread_detach(t);
     layers_init();
-    pthread_create(&t, 0, worker, 0);
 }

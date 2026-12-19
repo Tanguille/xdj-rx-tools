@@ -983,21 +983,23 @@ static void ov_hook(void)
 {
     unsigned deck = *(volatile uint32_t *)OV_DECK;
     struct track *t = deck < NDECKS ? deck_track(deck) : 0;
-    if (ov_make_orig && deck < NDECKS) {
+    int cache = ov_make_orig && deck < NDECKS;
+    if (cache) {
         const uint8_t *ov = (const uint8_t *)OV_DATA + OV_DECK_BYTES * deck;
         if (painted[deck].valid && painted[deck].mode == mode && painted[deck].t == t
             && !memcmp(painted[deck].ov, ov, sizeof(painted[deck].ov)))
             return;
-        painted[deck].valid = 1;
+        painted[deck].valid = 0;
         painted[deck].mode = mode;
         painted[deck].t = t;
         memcpy(painted[deck].ov, ov, sizeof(painted[deck].ov));
     }
     ov_orig();
-    if (mode == MODE_BLUE)
+    if (mode == MODE_BLUE || !t || (mode == MODE_RGB && !t->rgb) || (mode == MODE_3BAND && !t->band)) {
+        if (cache)
+            painted[deck].valid = 1;
         return;
-    if (!t || (mode == MODE_RGB && !t->rgb) || (mode == MODE_3BAND && !t->band))
-        return;
+    }
     void *surf = ((void **)OV_SURFACES)[deck];
     uint16_t *px = 0;
     unsigned pitch = 0;
@@ -1055,6 +1057,8 @@ static void ov_hook(void)
         }
     }
     ((ov_unlock_fn)OV_UNLOCK)(surf);
+    if (cache && px)
+        painted[deck].valid = 1;
 }
 
 static void set_mode(int choice)

@@ -18,14 +18,15 @@ int  aux_playing(int d);
 void aux_play(int d, int on);
 void aux_cue(int d);
 void aux_tempo(int d, float rate);
-void aux_load(int d, const char *path);            /* queued: decoding thread opens it */
+void aux_load(int d, const char *path, uint32_t id0, uint32_t id1);            /* queued: decoding thread opens it */
 void aux_unload(int d);                            /* queued: close the file, free the ring */
 int  aux_mix(int d, float *out, int frames);       /* audio thread: adds the deck to out, 0: silent */
+int  aux_block_uses_strips(void);                  /* routing chosen at render time for this block */
 
 void layers_init(void);                            /* module init: hooks + UTILITY row */
 void layers_setup(void);                           /* decoding thread: builds the strips once */
 void layers_mode(int on);
-void layers_loaded(int d, int ok);                 /* decoding thread: a queued load is done */
+void layers_loaded(int d, int ok, uint32_t id0, uint32_t id1);                 /* decoding thread: a queued load is done */
 int  layers_strips_ready(void);                    /* decks 3 / 4 go through their own strips */
 void layers_stat(void);
 int  layers_on(void);
