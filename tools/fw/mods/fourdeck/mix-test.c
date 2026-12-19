@@ -46,6 +46,15 @@ int main(void)
     mix_add(out, want, 63);               /* an odd count: the last frame stays */
     for (int i = 0; i < 126; i++)
         worst = fmaxf(worst, fabsf(out[i] - 2 * want[i]));
+    for (int i = 0; i < 128; i++)
+        out[i] = (float)(i * i % 4099 - 2049) / 1900;         /* beyond +-1 too */
+    int16_t pack[128];
+    mix_pack(pack, out, 128);
+    for (int i = 0; i < 128; i++) {
+        float v = out[i] * 32768.0f;
+        if (pack[i] != (v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)v))
+            return puts("FAIL: pack"), 1;
+    }
     static const float A[2] = { 0.8f, 0.6f }, G[2] = { 1.5f, 0.5f };
     mix_gain(out, want, 63, A, G);
     for (int i = 0; i < 126; i++)         /* must be the very same bits */

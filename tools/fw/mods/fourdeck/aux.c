@@ -23,6 +23,7 @@
 #include "fourdeck.h"
 #include "mix.h"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -91,12 +92,60 @@ static uint32_t total_frames(const struct aux *a)
     return conv ? F(conv, 8, uint32_t) : F(F(a->src, 0x690, void *), 0x14, uint32_t);
 }
 
+/*
+ * Priorities on CPU 0. The ring holds 11.9 s, so normally rbp's threads go first (GUI 24, database 21,
+ * UI 39). They can keep the CPU busy for as long as they like, so while a playing deck runs low the
+ * decoder goes before them, and so do the threads it reads the stick through: they are pinned to
+ * CPU 0 without real-time priority, and the decoder would only wait for them. Panel events (98)
+ * and timers (92) stay ahead. The audio thread raises them, because a starved decoder can't.
+ * (Not pthread_setschedparam: it takes a lock.)
+ */
+#define LOW_FRAMES (2u * 44100)           /* hurry from here until twice this */
+static volatile int decoder_tid, reader_tid[8], hurry;
+static void decoder_hurry(int on)
+{
+    struct sched_param high = { .sched_priority = 60 }, low = { .sched_priority = 10 }, none = { 0 };
+    syscall(SYS_sched_setscheduler, decoder_tid, SCHED_RR, on ? &high : &low);
+    for (unsigned i = 0; i < sizeof(reader_tid) / sizeof(reader_tid[0]); i++)
+        if (reader_tid[i])
+            syscall(SYS_sched_setscheduler, reader_tid[i], on ? SCHED_RR : SCHED_OTHER, on ? &high : &none);
+    hurry = on;                           /* after it: the other side acts on the flag */
+}
+
+/* At each load, the stick may be a new one: the kernel's USB threads and the exFAT driver */
+static void find_readers(void)
+{
+    unsigned n = 0;
+    DIR *proc = opendir("/proc");
+    for (struct dirent *e; proc && (e = readdir(proc)) && n < sizeof(reader_tid) / sizeof(reader_tid[0]);) {
+        char path[32], name[16] = "";
+        int pid = atoi(e->d_name), fd;
+        if (pid <= 0)
+            continue;
+        snprintf(path, sizeof(path), "/proc/%d/comm", pid);
+        if ((fd = open(path, O_RDONLY)) < 0)
+            continue;
+        if (read(fd, name, sizeof(name) - 1) > 0
+            && (!strncmp(name, "usb-storage", 11) || !strncmp(name, "mount.exfat", 11)))
+            reader_tid[n++] = pid;
+        close(fd);
+    }
+    while (n < sizeof(reader_tid) / sizeof(reader_tid[0]))
+        reader_tid[n++] = 0;
+    if (proc)
+        closedir(proc);
+    if (hurry)                            /* for the other deck: the new ones too */
+        decoder_hurry(1);
+}
+
 /* ---- audio thread ---- */
 
 /* Adds the deck to out; 0 if it is silent */
 int aux_mix(int d, float *out, int n)
 {
     struct aux *a = &aux[d];
+    if (a->play && !hurry && a->wr - a->rd < LOW_FRAMES && a->wr < a->total)
+        decoder_hurry(1);
     float tgt = a->play ? a->gain : 0.0f, g = a->g;
     if (tgt - g < 2e-5f && g - tgt < 2e-5f)
         g = tgt;                          /* the fade is over (-94 dB) */
@@ -221,6 +270,7 @@ static void load(int d, const char *path)
         xm_log("deck %d: no memory", d + 3);
         return;
     }
+    find_readers();
     memset(info, 0, sizeof(info));
     strncpy((char *)info, path, 0x315);
     info[0x320 / 4] = 2;                  /* plain buffered file: no static pool, no extra thread */
@@ -259,11 +309,11 @@ static int fill(struct aux *a)
         ((void (*)(void *, uint32_t, float *, int))CONV_READ)(conv, wr, f, n);
     else
         (*(void (***)(void *, uint32_t, float *, uint32_t))rdr)[3](rdr, wr, f, n);
-    for (uint32_t i = 0; i < n * 2; i++) {
-        float v = f[i] * 32768.0f;
-        a->ring[((wr & (RING - 1)) * 2 + i) & (RING * 2 - 1)] =
-            v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)v;
-    }
+    uint32_t at = wr & (RING - 1), first = RING - at < n ? RING - at : n;
+    int16_t pcm[CHUNK * 2];
+    mix_pack(pcm, f, (int)(n * 2 + 7) & ~7);
+    memcpy(a->ring + at * 2, pcm, first * 4);
+    memcpy(a->ring, pcm + first * 2, (n - first) * 4);
     __sync_synchronize();
     a->wr = wr + n;
     if (a->wr - a->rd > 44100)
@@ -348,6 +398,7 @@ static void command(char *l)
                    aux[d].ready, aux[d].play, aux[d].rd, aux[d].wr, (int)(aux[d].gain * 1000),
                    aux[d].underruns);
         layers_stat();
+        xm_log("stat end");
         return;
     }
     if (!strcmp(verb, "mode"))
@@ -385,9 +436,9 @@ static void *worker(void *arg)
     static char line[512];
     unsigned len = 0;
     uint32_t cpu0 = 1;
-    struct sched_param sp = { .sched_priority = 10 };     /* below the UI and database tasks (18-39): the ring is 11.9 s */
     syscall(SYS_sched_setaffinity, 0, sizeof(cpu0), &cpu0);   /* CPU 1 is the audio thread's */
-    pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
+    decoder_tid = (int)syscall(SYS_gettid);
+    decoder_hurry(0);
     mkfifo(CTL, 0600);
     int fd = open(CTL, O_RDWR | O_NONBLOCK);
     for (;;) {
@@ -401,13 +452,19 @@ static void *worker(void *arg)
             len = 0;
             command(line);
         }
-        int busy = 0, low = 0;
+        int busy = 0, low = 0, playing_low = 0;
         for (int d = 0; d < NAUX; d++)
             requests(d);
         if (blocks)                       /* the mixer runs */
             layers_setup();
-        for (int d = 0; d < NAUX; d++)    /* under 2 s decoded ahead: hurry */
-            low |= aux[d].src && aux[d].wr < total_frames(&aux[d]) && aux[d].wr - aux[d].rd < 2 * 44100;
+        for (int d = 0; d < NAUX; d++)
+            if (aux[d].src && aux[d].wr < total_frames(&aux[d])
+                && aux[d].wr - aux[d].rd < LOW_FRAMES * (hurry ? 2 : 1)) {
+                low = 1;
+                playing_low |= aux[d].play;
+            }
+        if (playing_low != hurry)
+            decoder_hurry(playing_low);
         for (int i = 0; i < (low ? 8 : 1); i++)          /* up to 93 ms of audio per deck */
             for (int d = 0; d < NAUX; d++)
                 busy |= fill(&aux[d]);

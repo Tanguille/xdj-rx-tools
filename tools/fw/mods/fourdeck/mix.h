@@ -32,6 +32,14 @@ static inline void mix_gain(float *to, const float *from, int n, const float *a,
         vst1_f32(to, vmul_f32(vmul_f32(vld1_f32(from), a2), b2));
 }
 
+/* Float samples (+-1.0) to 16 bit, clipped; n samples, a multiple of 8 */
+static inline void mix_pack(int16_t *to, const float *from, int n)
+{
+    for (; n > 0; n -= 8, to += 8, from += 8)
+        vst1q_s16(to, vcombine_s16(vqmovn_s32(vcvtq_n_s32_f32(vld1q_f32(from), 15)),
+                                   vqmovn_s32(vcvtq_n_s32_f32(vld1q_f32(from + 4), 15))));
+}
+
 /* out += s * g, n stereo frames (a multiple of 4) at the track's own speed */
 static inline void mix_plain(float *out, const int16_t *s, int n, float g)
 {
