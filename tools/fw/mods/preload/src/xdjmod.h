@@ -86,9 +86,11 @@ uint32_t xm_now_ms(void);   /* CLOCK_MONOTONIC in milliseconds */
  * set, so other mods can answer an image with another one (keys: Camelot key names). */
 extern unsigned (*volatile xm_img_remap)(unsigned id);
 
-/* ---- playhead ----
- * When set: the position (ms) of the track deck panel 0 / 1 shows, given rbp's own for that deck.
- * For mods that draw by position (waveform: smooth scrolling); set by fourdeck. */
+/* ---- two decks per side (fourdeck) ----
+ * xm_view is 1 while rbp's detail-waveform code draws the hidden deck of each side, with deck 0 / 1's
+ * pointers and overview exchanged; else 0. A mod that remembers things per deck keeps them per view.
+ * xm_playhead, when set: position (ms) of the track side 0 / 1 shows (view 0), given rbp's own. */
+extern volatile int xm_view;
 extern uint32_t (*volatile xm_playhead)(int deck, uint32_t stock_ms);
 
 #endif

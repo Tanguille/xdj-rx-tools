@@ -157,7 +157,7 @@ static void range_hook(int d)
     if ((unsigned)d >= NDECKS)
         return;
     frac[d] = 0;
-    if (scroll_mode != SCROLL_SMOOTH)
+    if (scroll_mode != SCROLL_SMOOTH || xm_view)         /* a hidden deck's small row: not worth it */
         return;
     uint8_t *s = (uint8_t *)STATE(d);
     float zoom = *(float *)(s + S_ZOOM);
