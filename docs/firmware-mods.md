@@ -673,6 +673,8 @@ On the other screens a line per hidden deck (number, title, time left) sits betw
 - **Limits:** no jog, loops, sync or key lock on decks 3 / 4; after a LOAD on deck 3 / 4 the cue keys
   of deck 1 / 2 are blocked until it loads again; tracks over 20 minutes lose their waveform while
   hidden.
+- **After an extreme overload** (a test thread on 87 % of CPU 0) a deck can refuse LOAD, also once the
+  load is gone, until a LOAD is tried on the other deck. The same with the mode off.
 - **Crashes at power-on, slow emulator only (3 seen, mode off).** Two wrote to a view the UI had not
   made yet (`0x24b700`; guarded in `screen.c`, cause unknown). In the third, DirectFB called
   `wm_resize_stack` (`libdirectfbwm_default.so` + 0x1738) and the CPU ran what had been at that address
