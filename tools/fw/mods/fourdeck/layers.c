@@ -351,6 +351,32 @@ static uint32_t length_hook(int deck)
     return screen_owner(deck) && aux_position(deck, &pos, &len) ? len : r;
 }
 
+/*
+ * The length of the track a side has in rbp's UI. Once loaded, rbp asks the stock deck for it. Under
+ * deck 3 / 4's track that is wrong: with the stock deck empty, the waveform is dropped as "over
+ * 16 minutes" (or not: a race of milliseconds), else the overview's cue marks are misplaced.
+ */
+#define TRACK_LENGTH_FN 0xbd5a4u          /* (deck): ms, -1: unknown */
+#define WAVEFORM_LENGTH_ASK 0xb891cu     /* after the waveform task's length call */
+static uint32_t (*track_length_orig)(int);
+static uint32_t track_length_hook(int deck)
+{
+    uint32_t pos, len;
+    if (deck < 0 || deck >= NAUX)
+        return track_length_orig(deck);
+    if (screen_owner(deck) && aux_position(deck, &pos, &len))
+        return len;
+    len = track_length_orig(deck);
+    if (len != UINT32_MAX || !mode
+        || (uintptr_t)__builtin_return_address(0) != WAVEFORM_LENGTH_ASK)
+        return len;
+    /* The decoder can still be opening the track. Use the same database duration
+     * the stock UI uses while loading, so a valid short track is not rejected as long. */
+    uint32_t seconds = F(0x17ec95cu, deck * 0x5cu, uint32_t);
+    return F(0x17ec950u, deck * 0x5cu, uint32_t) && seconds > 0 && seconds < 16 * 60
+        ? seconds * 1000 : len;
+}
+
 static int (*load_orig)(void *, int, void *);
 static int load_hook(void *dj, int deck, void *info)
 {
@@ -510,7 +536,9 @@ void layers_init(void)
     mute_orig = xm_detour(MUTE_FN, 0xe92d41f0, 0xe1a05001, mute_hook);
     has_track_orig = xm_detour(HAS_TRACK_FN, 0xe92d40f8, 0xe1a05001, has_track_hook);
     length_orig = xm_detour(LENGTH_FN, 0xe92d4008, 0xe1a01000, length_hook);
-    if (!master_orig || !load_orig || !mute_orig || !has_track_orig || !length_orig || !screen_init())
+    track_length_orig = xm_detour(TRACK_LENGTH_FN, 0xe92d4ff0, 0xe24dd014, track_length_hook);
+    if (!master_orig || !load_orig || !mute_orig || !has_track_orig || !length_orig || !track_length_orig
+        || !screen_init())
         return;
     xm_patch32(EVENT_SLOT, EVENT_FN, (uint32_t)(uintptr_t)event_hook);
     xm_menu_add("4 DECK MODE", OFF_ON, 2, "fourdeck", 0, layers_mode);
