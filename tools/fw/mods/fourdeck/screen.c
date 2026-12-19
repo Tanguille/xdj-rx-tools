@@ -8,15 +8,14 @@
  * - owner[d]: the layer rbp's loader fills (the last LOAD). While the other layer is shown, the
  *   loader's "new data" flags are kept back; rbp picks the data up once its layer is shown.
  * - The status block (time, tempo, BPM, deck number) is corrected after rbp builds it.
- * - The right end of each title bar shows the side's hidden deck: number, playing, time left
- *   (blinks under 30 s). A line above the panel has the colour of the deck it shows.
+ * What is added to the screen: view.c.
  *
  * ponytail: a switch copies (about 15 bytes per 1/150 s of track: 0.8 MB for 6 minutes);
  * tracks over 20 minutes lose their waveform when hidden. Trade pointers if that ever matters.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "fourdeck.h"
+#include "screen.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -24,7 +23,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#define U32(a)       (*(volatile uint32_t *)(uintptr_t)(a))
 
 #define FRAME_FN     0x12922cu            /* gui_task: one frame */
 #define STATUS_FN    0xe2964u             /* UI cycle: last step for side d's status block */
@@ -48,19 +46,7 @@ static const struct { uint32_t addr, stride, size; } SMALL[NSMALL] = {
     [OVERVIEW_OK] = { 0x10829d8, 4, 4 },                  /* valid flags */
     [CUES_OK] = { 0x10829e0, 4, 4 },
 };
-#define SMALL_MAX 0x1000
-
-static struct side {
-    volatile int shown, owner, title_dirty;
-    volatile uint32_t claim_ms;           /* LOAD pressed for the other layer, not started yet */
-    volatile int flush, forget;           /* for the next frame, see frame_hook */
-    uint8_t small[SMALL_MAX];             /* the hidden layer's copy */
-    uint8_t *head, *arr[3];               /* head, then MARKS, BEATS, BARS */
-    uint32_t entries;
-    /* status fields that belong to the track, per layer */
-    struct { uint32_t track, key, len; float bpm; } t[2];
-    uint32_t pos, moved_ms;               /* stock deck: position, last time it changed */
-} side[NAUX];
+struct side side[NAUX];
 static volatile pthread_t gui;
 static volatile int in_frame;
 /* shown / owner and the title block: UI and GUI threads (the rest of the data is the GUI's) */
@@ -70,7 +56,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void trade_bytes(uint8_t *a, uint8_t *b, uint32_t n)
 {
-    static uint8_t tmp[4096];
+    uint8_t tmp[1024];                    /* on the stack: GUI and UI threads */
     while (n) {
         uint32_t k = n < sizeof(tmp) ? n : sizeof(tmp);
         memcpy(tmp, a, k);
@@ -109,7 +95,7 @@ static void trade_wave(struct side *s, int d)
     uint8_t *live = (uint8_t *)(uintptr_t)WAVE(d);
     uint8_t *to[3] = { (uint8_t *)(uintptr_t)MARKS(d), (uint8_t *)(uintptr_t)BEATS(d), (uint8_t *)BARS(d) };
     uint32_t n = U32(WAVE(d)), m = s->entries;
-    if (!s->head && !(s->head = calloc(1, WAVE_HEAD))) {
+    if (!s->head && !(s->head = calloc(1, WAVE_HEAD + 12))) {
         U32(WAVE(d)) = U32(WAVE(d) + 8) = U32(WAVE(d) + 0xc) = 0;
         return;
     }
@@ -135,10 +121,11 @@ static void trade_wave(struct side *s, int d)
     if (!n)
         forget_wave(s);
     else
-        for (int i = 0; i < 3 && n < most; i++) {
-            uint8_t *p = realloc(s->arr[i], n * W[i]);
+        for (int i = 0; i < 3; i++) {
+            uint8_t *p = n < most ? realloc(s->arr[i], n * W[i]) : 0;
             if (p)
                 s->arr[i] = p;
+            F(s->head, WAVE_HEAD + 4 * i, uint8_t *) = s->arr[i];         /* as rbp's own block */
         }
 }
 
@@ -153,11 +140,16 @@ static void drop(void **s)
 static void drop_surfaces(int d)
 {
     static const uint32_t SURF[] = { 0x123cd60, 0x123cd78, 0x123cd80 };
-    for (int i = 0; i < 3; i++) {
-        void **s = (void **)(uintptr_t)(SURF[i] + d * 4);
-        if (*s && !((int (*)(void *))0x13d7e0u)(*s))
-            *s = 0;
-    }
+    for (int i = 0; i < 3; i++)
+        drop((void **)(uintptr_t)(SURF[i] + d * 4));
+}
+
+void screen_trade_overview(int d)
+{
+    uint8_t *p = side[d].small;
+    for (int i = 0; i < NSMALL; p += SMALL[i++].size)
+        if (i == OVERVIEW || i == LENGTH)
+            trade_bytes((uint8_t *)(uintptr_t)(SMALL[i].addr + d * SMALL[i].stride), p, SMALL[i].size);
 }
 
 /* ---- the loader's flags ---- */
@@ -170,16 +162,39 @@ static int on_gui_frame(int d)
 {
     return in_frame && pthread_equal(pthread_self(), gui) && d >= 0 && d < NAUX;
 }
-static int other_owner(int d) { return side[d].shown != side[d].owner; }
+static int other_owner(int d) { return (side[d].shown ^ side[d].taking) != side[d].owner; }
 /* Between the press and the load, new flags are for the next owner: leave them */
-static int claimed(int d) { return d >= 0 && d < NAUX && load_recent(side[d].claim_ms); }
+static int claimed(int d)
+{
+    return d >= 0 && d < NAUX && layers_loading(d) >= 0 && layers_loading(d) != side[d].owner;
+}
 
 typedef int (*flag_fn)(int);
 static flag_fn new_wave, no_wave, new_over, no_over, new_cues, no_cues, new_grid;
 static int keep_back(int d) { return on_gui_frame(d) && (other_owner(d) || claimed(d)); }
-static int new_wave_hook(int d) { return keep_back(d) ? 0 : new_wave(d); }
-static int new_over_hook(int d) { return keep_back(d) ? 0 : new_over(d); }
-static int new_cues_hook(int d) { return keep_back(d) ? 0 : new_cues(d); }
+/*
+ * rbp raises "nothing any more" when a load starts and "something new" when its data is there. It
+ * looks at them in the opposite order, which is fine as long as it looks often. Kept back, both
+ * can be waiting: then the new data is the later one and the other is void.
+ */
+#define FLAG(i) (((volatile uint32_t *)(uintptr_t)0x17d92a8u)[i])
+enum { NEW_OVER = 0x556, NEW_CUES = 0x558, NO_OVER = 0x55a, NO_CUES = 0x55c, NO_WAVE = 0x55e, NEW_WAVE = 0x560 };
+#define NEW_GRID(d) U32(0x17f3288u + (d) * 0x186c4u)
+static int arrived(int d)
+{
+    return FLAG(NEW_OVER + d) == 1 || FLAG(NEW_CUES + d) == 1 || FLAG(NEW_WAVE + d) == 1 || NEW_GRID(d) == 1;
+}
+static int take(int d, flag_fn fresh, int no_flag)
+{
+    if (keep_back(d) || !fresh(d))
+        return 0;
+    if (on_gui_frame(d))
+        FLAG(no_flag + d) = 0;
+    return 1;
+}
+static int new_wave_hook(int d) { return take(d, new_wave, NO_WAVE); }
+static int new_over_hook(int d) { return take(d, new_over, NO_OVER); }
+static int new_cues_hook(int d) { return take(d, new_cues, NO_CUES); }
 static int new_grid_hook(int d) { return keep_back(d) ? 0 : new_grid(d); }
 
 /* "Nothing loaded any more" is for the loader's layer. 0: no, 1: for the one shown, 2: empty the
@@ -234,18 +249,6 @@ static void title_hook(int d)
     pthread_mutex_unlock(&lock);
 }
 
-/* LOAD pressed for layer l; it may come to nothing (a folder, an empty list) */
-void screen_press(int d, int l)
-{
-    struct side *s = &side[d];
-    if (s->owner != l && s->shown != s->owner) {          /* this LOAD makes rbp drop what we hold */
-        s->flush = 1;                                     /* back: let the owner have it first */
-        for (int i = 0; i < 30 && s->flush; i++)
-            usleep(5000);
-        s->flush = 0;
-    }
-    s->claim_ms = s->owner != l ? xm_now_ms() | 1 : 0;
-}
 int screen_owner(int d) { return side[d].owner; }
 /* Deck 3 / 4 was unloaded: nothing of its track stays */
 void screen_unload(int d) { side[d].forget = 1; }
@@ -254,7 +257,6 @@ void screen_load(int d, int l)
 {
     side[d].owner = l;
     __sync_synchronize();
-    side[d].claim_ms = 0;
 }
 
 /* ---- status block (UI thread) ---- */
@@ -290,12 +292,18 @@ static uint32_t status_hook(int d, char *st)
     uint32_t r = status_orig(d, st), now = xm_now_ms();
     if (d < 0 || d >= NAUX)
         return r;
+    layers_cycle(d);
 #define S(off) F(st, off, uint32_t)
     struct side *s = &side[d];
     pthread_mutex_lock(&lock);
-    if (s->title_dirty && s->shown == s->owner && !claimed(d)) {
+    if (s->title_dirty && !s->taking && !claimed(d)) {
+        uint8_t *live = (uint8_t *)(uintptr_t)(SMALL[TITLE].addr + d * SMALL[TITLE].stride);
         s->title_dirty = 0;
+        if (s->shown != s->owner)         /* into the hidden deck's copy (the first one in small) */
+            trade_bytes(live, s->small, SMALL[TITLE].size);
         title_orig(d);
+        if (s->shown != s->owner)
+            trade_bytes(live, s->small, SMALL[TITLE].size);
     }
     pthread_mutex_unlock(&lock);
     int v = s->shown, o = s->owner;
@@ -320,8 +328,10 @@ static uint32_t status_hook(int d, char *st)
         on = aux_position(d, &pos, &len);
         rate = aux_rate(d);
         S(0x44) = 5 + d;                  /* DECK3 / DECK4 (3 and 4 are link players) */
+        S(0x28) = 1;                      /* BPM box: plain. 3 = MASTER, which only deck 1 / 2 can be */
         S(0x50) = (uint32_t)(int)((rate - 1.0f) * 10000.0f + (rate < 1 ? -0.5f : 0.5f));
-        s->t[1].bpm = on ? grid_bpm(d, pos) : 0;
+        if (!s->taking)                   /* else the grid in place is the other deck's */
+            s->t[1].bpm = on ? grid_bpm(d, pos) : 0;
     } else
         len = s->t[0].len;
     S(0x58) = on ? 0 : 2;                 /* time: shown, dashes */
@@ -329,6 +339,7 @@ static uint32_t status_hook(int d, char *st)
     S(0x60) = len;
     S(0x68) = !on || !len ? 0 : pos < len ? (uint32_t)(pos * 300ull / len) + 1 : 300;     /* overview */
     S(0x6c) = S(0x74) = 0;                /* cached part, end warning: the loader's track's */
+    S(0x78) = 0xffffffffu;                /* bars to the next cue: likewise */
     S(0x4c) = on ? s->t[v].track : 0xffffffffu;
     S(0x94) = on ? s->t[v].key : 0;
     S(0x54) = s->t[v].bpm > 0 ? (uint32_t)(s->t[v].bpm * rate + 0.5f) : 0xffffffffu;
@@ -336,7 +347,23 @@ static uint32_t status_hook(int d, char *st)
 #undef S
 }
 
-/* xm_playhead: the shown deck's position */
+struct hidden screen_hidden(int d)
+{
+    const struct side *s = &side[d];
+    struct hidden h = { .deck = d + 2 * !s->shown };
+    if (!s->shown) {
+        h.loaded = aux_position(d, &h.pos, &h.len);
+        h.playing = h.loaded && aux_playing(d);
+    } else {
+        h.len = s->t[0].len;
+        h.loaded = h.len != 0;
+        h.pos = h.loaded ? engine_ms(d) : 0;
+        h.playing = h.loaded && xm_now_ms() - s->moved_ms < 300;
+    }
+    return h;
+}
+
+/* xm_playhead */
 static uint32_t shown_playhead(int d, uint32_t stock_ms)
 {
     uint32_t pos, len;
@@ -345,151 +372,76 @@ static uint32_t shown_playhead(int d, uint32_t stock_ms)
     return side[d].owner ? engine_ms(d) : stock_ms;
 }
 
-/* ---- the hidden deck's box, the colour line (GUI thread) ---- */
-
-#define BOX_W 134
-#define BOX_H 26
-#define LINE_W 396
-#define LINE_H 4
-static void *box[NAUX], *line[NAUX];
-static char box_text[NAUX][64];
-static int line_deck[NAUX];
-static const uint16_t DECK_565[4] = { 0xfc63, 0x2d5f, 0xea7a, 0x4e89 };   /* orange blue pink green */
-
-/* z is also the surface's id: 0x2c-0x2f are free (0x45 is a list's scrollbar, 0x40 up windows) */
-static void *surface(void **s, int x, int y, int w, int h, int z)
+/* What the panel says instead of a waveform: 0, or a message such as "Not Loaded." */
+#define NOT_LOADED 0x7d
+static int (*message_orig)(int);
+static int message_hook(int d)
 {
-    uint32_t desc[16] = { 0 };
-    if (*s)
-        return *s;
-    desc[2] = (uint32_t)w | (uint32_t)h << 16;
-    desc[3] = 9;                          /* RGB565 */
-    desc[5] = (uint32_t)z;
-    desc[7] = (uint32_t)x;
-    desc[8] = (uint32_t)y;
-    if (((int (*)(void **, void *))0x13d484u)(s, desc)) {
-        if (*s)                           /* it may fail with the surface half made */
-            ((int (*)(void *))0x13d7e0u)(*s);
-        return *s = 0;
-    }
-    ((int (*)(void *, int, int))0x13b46cu)(*s, 1, 8);
-    ((int (*)(void *, int, int))0x13b46cu)(*s, 1, 1);
-    return *s;
+    int m = message_orig(d);
+    uint32_t pos, len;
+    if (!on_gui_frame(d) || (!side[d].shown && !side[d].owner))
+        return m;
+    if (side[d].shown ? aux_position(d, &pos, &len) : side[d].t[0].len != 0)
+        return m == NOT_LOADED ? 0 : m;
+    return m ? m : NOT_LOADED;
 }
 
-static void rect(uint16_t *px, unsigned stride, int x, int y, int w, int h, uint16_t c)
+/* For the test harness: what each deck holds on screen */
+void screen_stat(void)
 {
-    for (int j = y; j < y + h; j++)
-        for (int i = x; i < x + w; i++)
-            px[j * stride + i] = c;
-}
-
-static uint16_t *lock_px(void *s, unsigned *stride)
-{
-    uint16_t *px = 0;
-    unsigned pitch = 0;
-    if (((int (*)(void *, uint16_t **, unsigned *))0x13ca98u)(s, &px, &pitch))
-        return 0;
-    *stride = pitch / 2;
-    return px;
-}
-static void unlock_px(void *s) { ((int (*)(void *))0x13cb00u)(s); }
-
-static int text_width(const uint16_t *t, int n)
-{
-    return ((int (*)(int, const uint16_t *, int))0x129118u)(0, t, n);
-}
-
-/* rbp's normal 24 px text; the colour is 0xAABBGGRR */
-static void text(void *s, int x, int y, const char *from, uint32_t abgr)
-{
-    uint16_t t[16];
-    int n = 0;
-    for (; from[n] && n < 15; n++)
-        t[n] = (uint8_t)from[n];
-    t[n] = 0;
-    char *f = ((char *(*)(int, int))0x1661fcu)(0, ((int (*)(void))0x16c65cu)());
-    void *font = ((void *(*)(int))0x166214u)(F(f, 12, int));
-    if (x < 0)                            /* right-aligned at -x */
-        x = -x - text_width(t, n);
-    else
-        text_width(t, n);                 /* also sets the font's size */
-    ((int (*)(void *, int, uint32_t))0x13b4d0u)(s, 1, abgr);
-    ((int (*)(void *, void *, const uint16_t *, uint32_t, int, uint32_t, int, int, int, uint32_t,
-              uint32_t))0x13d0f0u)(s, font, t, (uint32_t)n | (uint32_t)F(f, 6, uint8_t) << 16, 0,
-                                   F(f, 8, uint32_t), 0, x, y, 0x11, U32(0x463020));
-}
-
-static void hidden_deck(int d, int on)
-{
-    struct side *s = &side[d];
-    unsigned stride;
-    uint16_t *px;
-    if (!on) {
-        drop(&box[d]);
-        drop(&line[d]);
-        return;
+    for (int k = 0; k < 2 * NAUX; k++) {
+        int d = k % NAUX, l = k / NAUX;
+        const char *tb = side[d].shown == l ? (const char *)(uintptr_t)(SMALL[TITLE].addr + d * 0x450u)
+                                           : (const char *)side[d].small;
+        const uint16_t *t = (const uint16_t *)(tb + 0x2a + (F(tb, 4, uint32_t) == 1 ? 0x224 : 0));
+        char name[40];
+        int n = 0;
+        for (; n < 39 && t[n]; n++)
+            name[n] = t[n] < 128 ? (char)t[n] : '?';
+        name[n] = 0;
+        xm_log("screen deck %d: [%s] wave %u shown %d owner %d", k + 1, name,
+               side[d].shown == l ? (unsigned)U32(WAVE(d)) : (unsigned)side[d].entries, side[d].shown == l,
+               side[d].owner == l);
     }
-    int shown = d + 2 * s->shown, hid = !s->shown, deck = d + 2 * hid, loaded, playing;
-    if ((!line[d] || line_deck[d] != shown) && surface(&line[d], 1 + 401 * d, 306, LINE_W, LINE_H, 0x2c + d)
-        && (px = lock_px(line[d], &stride))) {
-        rect(px, stride, 0, 0, LINE_W, LINE_H, DECK_565[shown]);
-        unlock_px(line[d]);
-        line_deck[d] = shown;
-    }
-    uint32_t pos = 0, len = 0, now = xm_now_ms();
-    if (hid) {
-        loaded = aux_position(d, &pos, &len);
-        playing = loaded && aux_playing(d);
-    } else {
-        pos = s->pos;
-        len = s->t[0].len;
-        loaded = len != 0;
-        playing = loaded && now - s->moved_ms < 300;
-    }
-    uint32_t left = len > pos ? (len - pos) / 1000 : 0;
-    int late = playing && left < 30, dark = late && (now / 500 & 1);
-    char want[64], b[16];
-    snprintf(want, sizeof(want), "%d %d %d %u %d", deck, loaded, playing, left, dark);
-    if (box[d] && !strcmp(want, box_text[d]))
-        return;
-    if (!surface(&box[d], 262 + 401 * d, 314, BOX_W, BOX_H, 0x2e + d) || !(px = lock_px(box[d], &stride)))
-        return;
-    strcpy(box_text[d], want);
-    rect(px, stride, 0, 0, BOX_W, BOX_H, 0x0861);
-    rect(px, stride, 0, 0, 24, BOX_H, DECK_565[deck]);
-    if (playing)                          /* triangle */
-        for (int i = 0; i < 12; i++)
-            rect(px, stride, 31 + i, 6 + i / 2, 1, 14 - i / 2 * 2, 0x3726);
-    else if (loaded) {
-        rect(px, stride, 31, 7, 4, 12, 0x8c51);
-        rect(px, stride, 38, 7, 4, 12, 0x8c51);
-    }
-    unlock_px(box[d]);
-    b[0] = (char)('1' + deck);
-    b[1] = 0;
-    text(box[d], 5, 0, b, 0xff000000);
-    if (!loaded)
-        text(box[d], -(BOX_W - 4), 0, "empty", 0xff8a8a8a);
-    else if (!dark) {
-        snprintf(b, sizeof(b), "-%02u:%02u", left / 60 % 100, left % 60);
-        text(box[d], -(BOX_W - 4), 0, b, !playing ? 0xff8a8a8a : late ? 0xff3030ff : 0xffffffff);
-    }
+    xm_log("messages %x %x, waveform screen %d", (unsigned)U32(0x17f3254), (unsigned)U32(0x17f3260),
+           (int)U32(0x10f0284));
 }
 
 /* ---- one frame ---- */
 
+static void trade(int d, int l, int taking)
+{
+    pthread_mutex_lock(&lock);
+    trade_small(&side[d], d);
+    side[d].shown = l;
+    side[d].taking = taking;
+    pthread_mutex_unlock(&lock);
+    trade_wave(&side[d], d);
+}
+
 static void show_layer(int d, int l)
 {
-    struct side *s = &side[d];
-    if (s->shown == l)
+    if (side[d].shown == l)
         return;
-    pthread_mutex_lock(&lock);
-    trade_small(s, d);
-    s->shown = l;
-    pthread_mutex_unlock(&lock);
-    trade_wave(s, d);
+    trade(d, l, 0);
     drop_surfaces(d);
+}
+
+/*
+ * A frame takes new data first and draws then. When the deck it is for is hidden, its data is put
+ * in place for the first part only (after_data_hook), so the screen never shows it.
+ */
+static void taken(void)
+{
+    for (int d = 0; d < NAUX; d++)
+        if (side[d].taking)
+            trade(d, side[d].shown, 0);
+}
+static void (*after_data_orig)(int);
+static void after_data_hook(int ms)
+{
+    taken();
+    after_data_orig(ms);
 }
 
 static void *(*frame_orig)(void);
@@ -498,9 +450,9 @@ static void *frame_hook(void)
     if (in_frame)                         /* rbp draws a frame from inside one */
         return frame_orig();
     gui = pthread_self();
-    int flushing = 0;
     for (int d = 0; d < NAUX; d++) {
         struct side *s = &side[d];
+        uint32_t now = xm_now_ms();
         if (s->forget) {
             s->forget = 0;
             show_layer(d, 0);             /* deck 3 / 4's data is the copy now */
@@ -508,24 +460,17 @@ static void *frame_hook(void)
             forget_wave(s);
         }
         show_layer(d, layers_visible(d));
-        if (s->flush) {                   /* one frame with the owner's layer; the UI thread waits */
-            flushing |= 1 << d;
-            show_layer(d, s->owner);
-            if (s->title_dirty) {
-                s->title_dirty = 0;
-                title_orig(d);
-            }
+        view_side(d, layers_on());
+        /* not each frame: rbp may raise the waveform's flag before it can hand it over */
+        if (s->shown != s->owner && !claimed(d) && arrived(d) && now - s->take_ms > 250) {
+            s->take_ms = now;
+            trade(d, s->shown, 1);
         }
-        hidden_deck(d, layers_on());
     }
     in_frame = 1;
     void *r = frame_orig();
     in_frame = 0;
-    for (int d = 0; d < NAUX; d++)
-        if (flushing & 1 << d) {
-            show_layer(d, layers_visible(d));
-            side[d].flush = 0;
-        }
+    taken();                              /* should the frame have ended before that */
     return r;
 }
 
@@ -555,7 +500,9 @@ int screen_init(void)
         { 0xe2104, 0xe92d4038, 0xe1a04000, (void *)new_grid_hook, &new_grid },
         { TITLE_FN, 0xe92d47f0, 0xe1a04000, (void *)title_hook, &title_orig },
         { STATUS_FN, 0xe92d41f0, 0xe1a04000, (void *)status_hook, &status_orig },
+        { 0xe17a4, 0xe92d45f0, 0xe24dd00c, (void *)message_hook, &message_orig },
         { 0x24b6f0, 0xe92d4010, 0xe1a04000, (void *)view_state_hook, &view_state_orig },
+        { 0x1655b0, 0xe92d45f0, 0xe1a07000, (void *)after_data_hook, &after_data_orig },
         { FRAME_FN, 0xe30c1c34, 0xe340117e, (void *)frame_hook, &frame_orig },
     };
     for (unsigned i = 0; i < sizeof(H) / sizeof(H[0]); i++)      /* all or nothing */
@@ -565,5 +512,5 @@ int screen_init(void)
         if (!(*(void **)H[i].orig = xm_detour(H[i].at, H[i].w0, H[i].w1, H[i].hook)))
             return 0;
     xm_playhead = shown_playhead;
-    return 1;
+    return view_init();
 }

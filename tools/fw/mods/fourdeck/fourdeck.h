@@ -13,9 +13,6 @@
 #define PLAYENGINE   (*(void **)0x1079cb0u)
 extern void *_Znwj(unsigned n);                    /* rbp's operator new */
 
-/* LOAD pressed at `at` (xm_now_ms() | 1; 0: no) and its load may still start */
-static inline int load_recent(uint32_t at) { return at && xm_now_ms() - at < 10000; }
-
 int  aux_loaded(int d);
 int  aux_playing(int d);
 void aux_play(int d, int on);
@@ -32,15 +29,17 @@ void layers_loaded(int d, int ok);                 /* decoding thread: a queued 
 int  layers_strips_ready(void);                    /* decks 3 / 4 go through their own strips */
 void layers_stat(void);
 int  layers_on(void);
+int  layers_loading(int d);                        /* layer a LOAD under way on side d is for, or -1 */
+void layers_cycle(int d);                          /* every UI cycle */
 int  layers_visible(int d);                        /* 1: side d's controls drive deck 3 / 4 */
 
 int  aux_position(int d, uint32_t *pos_ms, uint32_t *len_ms);      /* 1 if a track is loaded */
 float aux_rate(int d);
 
-int  screen_init(void);                            /* screen.c: panels, hidden-deck box */
-void screen_press(int d, int l);                   /* LOAD pressed for layer l */
+int  screen_init(void);                            /* screen.c: the panels' data; view.c */
 void screen_unload(int d);                         /* deck 3 / 4 was unloaded */
-void screen_load(int d, int l);                    /* ... and the load starts */
+void screen_load(int d, int l);                    /* a load starts, for layer l */
+void screen_stat(void);
 int  screen_owner(int d);                          /* layer of the last load: its track is in rbp's UI */
 
 #endif

@@ -635,22 +635,49 @@ the stick changes; real exports store classic names ("Am") in `export.pdb`.
 
 UTILITY → **4 DECK MODE** = **OFF (default)** / ON. With it on, the front DECK / LINE switches pick
 deck 1 or 3 and 2 or 4; a hidden deck plays on. The rear inputs can't be selected in this mode.
+
+**Screen.** Every deck keeps its place: 1 above 3 in the left side's half of the waveform screen, 2
+above 4 in the right side's. The deck a side controls is tall and bright with a filled number, the one
+behind it small and dimmed with an outlined number, and the time left turns red and blinks under 30 s.
+On the other screens a line per hidden deck (number, title, time left) sits between browser and panels.
+
 - **Not four stock Players:** raising rbp's Player count (`*0x3753ac`) to 4 boots to a black screen:
   each costs ~28.7 MiB and 3.2 MB stays free; with 3 the UI wasn't up after 4 minutes.
 - **`aux.c`:** decks 3 / 4 are one stock ReaderSource each (every codec rbp plays), decoded by our
   thread into a 2 MiB ring. Test harness: the FIFO `/tmp/auxctl`.
+- **Priorities.** The decoder runs at 10, below rbp's threads. While a playing deck is less than 2 s
+  ahead (until 4 s) it gets 60, and so do the kernel's `usb-storage` threads and the exFAT driver: rbp
+  pins those to CPU 0 without real-time priority, so there the decoder waited for them. The audio
+  thread does the raising; a starved decoder can't. Measured with a test thread taking 87 % of CPU 0 at
+  priority 40: 11,678 dropped blocks a minute per deck without, 0 with.
 - **`layers.c`:** panel events (KeyManager slot `0x426cec`), LOAD (`0x50cc4`), an own MixerChannel
-  per deck summed before the master (`0x66328`), pickup for faders, EQ and tempo.
-- **`screen.c`:** the panel data of a side trades places on a switch; status block corrected after
-  `0xe2964`; a box in the title bar shows the hidden deck.
+  per deck summed before the master (`0x66328`), pickup for faders, EQ and tempo. A LOAD is followed
+  by rbp's own UI state of the side (`0x17ec92c + d * 0x5c`), not by a timer.
+  With only deck 3 / 4 on a side rbp finds an empty stock deck under a loaded track. Two places can't
+  cope and get deck 3 / 4's answer: the snapshot after a load ("no track": the side stays loading, LOAD
+  is refused) and a housekeeping loop (no length: it rebuilds the other side's cues in every pass).
+- **`screen.c`:** the panel data of a side trades places on a switch; new waveforms, cues and titles
+  for a hidden deck are taken before rbp draws (`0x1655b0`); status block corrected after `0xe2964`.
+- **`view.c`:** the four rows. rbp's own renderer (`0x1cd0f8`) runs twice, the hidden decks first,
+  and both results are shrunk, so colours, beats and cues are rbp's (or the `waveform` mod's). The
+  hidden rows get at most a fifth of the GUI time: on a slow or busy unit they refresh less often.
 - **`mix.h`:** the audio loops in NEON (check: `mix-test.c`). A silent deck's strip sleeps after 1 s.
 - **Cost** per 64-frame block on the audio thread's core, counted with a QEMU plugin: 156,000
   instructions with two decks, 156,500 with decks 3 / 4 loaded and paused, 200,000 with four playing,
   203,000 with a tempo change. Pioneer's strip is most of it (8 EQ filters each). llvm-mca puts four
   decks at 18 to 41 % of a Cortex-A9 core at 800 MHz, without cache misses: not a measurement.
+- **Cost of the screen** per drawn frame of the GUI thread, waveform screen with 3-BAND colours, same
+  method: 10.3 M instructions with the mode off, 12.5 M with four rows, or 7.5 to 21.3 ms and 9.5 to
+  26.3 ms on the A9. The `waveform` mod got cheaper for this (off: 9.1 to 26.1 ms before): the overview
+  is painted once per track, and a lane's track is looked up once per frame, not per pixel column.
 - **Limits:** no jog, loops, sync or key lock on decks 3 / 4; after a LOAD on deck 3 / 4 the cue keys
   of deck 1 / 2 are blocked until it loads again; tracks over 20 minutes lose their waveform while
-  hidden. rbp died twice at power-on in a slow emulator (cause unknown, guarded in `screen.c`).
+  hidden.
+- **Crashes at power-on, slow emulator only (3 seen, mode off).** Two wrote to a view the UI had not
+  made yet (`0x24b700`; guarded in `screen.c`, cause unknown). In the third, DirectFB called
+  `wm_resize_stack` (`libdirectfbwm_default.so` + 0x1738) and the CPU ran what had been at that address
+  before, `check_device` of the unloaded `libdirectfb_linux_input.so` (+ 0x1738 too): `r4` holds the
+  word at + 0x181c of the new library, loaded by the old one's code. A stale translation in QEMU.
 - Quick boot: `tools/fw/make-mod-sd.sh fourdeck`, then
   `XDJ_SD=build/mod-sd/nand.img tools/xdj-panel/debug/relaunch.sh`.
 
@@ -724,6 +751,7 @@ means following their licences (source offer / notices):
 | `exfat` | libfuse 2.9 (static, Alpine `fuse-static`) | LGPL-2.1 |
 | `exfat` | musl libc (static) | MIT |
 | `flac` | [dr_flac](https://github.com/mackron/dr_libs) v0.13.5 | public domain / MIT-0 |
+| `fourdeck` | glyphs of [DejaVu Sans Condensed](https://dejavu-fonts.github.io/License.html) (`font.h`) | Bitstream Vera licence |
 
 ## 13. Distribution: a patch file + `xdjrx-patcher`
 

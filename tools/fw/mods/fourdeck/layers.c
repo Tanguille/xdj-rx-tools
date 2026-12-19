@@ -37,6 +37,7 @@
 #define STRIP(ch)    ((*(void ***)MIXER)[ch])      /* MixerEngine's first vector: input strips */
 #define MASTER_FN    0x66328u             /* MasterOutChannel render: sums the strips' +0x20 */
 #define LOAD_FN      0x50cc4u             /* DjEngineIF::load(this, deck, PathInfo *) */
+#define HAS_TRACK_FN 0x50fb8u             /* DjEngineIF: (this, deck): a track is loaded */
 #define MUTE_FN      0x51b60u             /* DjEngineIF: (this, deck, 1) mutes a deck while it loads */
 #define PLAYER(d)    (F(PLAYENGINE, 0xc, void **)[d])
 
@@ -77,7 +78,6 @@ static struct ctl {
 static unsigned short pressed[8];         /* codes pressed on deck 3/4 (release goes there too) */
 static unsigned char pressed_ch[8];
 static int cue_on[NAUX];
-static volatile uint32_t load_ms[NAUX];   /* LOAD pressed for deck 3 / 4 at (0: not pending) */
 static void *strip[NAUX];
 static volatile int strips_ready;
 static volatile int touched[NAUX];        /* a strip control changed: the strip must run */
@@ -176,9 +176,40 @@ static void aux_button(int ch, unsigned code)
     }
 }
 
-static int pending(int d)                  /* a LOAD pressed for deck 3 / 4 is under way */
+/*
+ * Which layer a LOAD is for is decided when it is pressed; the load itself starts later, on a busy
+ * unit seconds later. So it is followed by rbp's own state of the deck, not by a clock: that turns
+ * to "loading" when the press is accepted and leaves it when the track is in. A press that is
+ * refused (a folder, LOAD LOCK) never gets there: forgotten after 250 UI cycles (4 s, or longer when
+ * the UI itself is slow).
+ */
+#define UI_STATE(d)  (*(volatile uint32_t *)(0x17ec92cu + (d) * 0x5cu))
+#define UI_LOADING   7
+enum { IDLE, PRESSED, LOADING };
+static volatile int load_phase[NAUX], load_layer[NAUX], load_cycles[NAUX];
+
+int layers_loading(int d) { return load_phase[d] ? load_layer[d] : -1; }
+
+static void load_pressed(int d)
 {
-    return mode && load_recent(load_ms[d]);
+    if (UI_STATE(d) == UI_LOADING)        /* rbp refuses it: the load under way goes on */
+        return;
+    load_phase[d] = IDLE;
+    load_layer[d] = layer[d];
+    load_cycles[d] = 0;
+    __sync_synchronize();
+    load_phase[d] = PRESSED;
+}
+
+void layers_cycle(int d)
+{
+    int loading = UI_STATE(d) == UI_LOADING;
+    if (load_phase[d] == PRESSED && loading)
+        __sync_bool_compare_and_swap(&load_phase[d], PRESSED, LOADING);
+    else if (load_phase[d] == PRESSED && ++load_cycles[d] > 250)
+        __sync_bool_compare_and_swap(&load_phase[d], PRESSED, IDLE);
+    else if (load_phase[d] == LOADING && !loading)
+        __sync_bool_compare_and_swap(&load_phase[d], LOADING, IDLE);
 }
 
 int layers_on(void) { return mode; }
@@ -229,10 +260,8 @@ static void event_hook(void *mgr, void *ev)
                     orig(mgr, ev);
                 return;
             }
-    if (code == 0x420d && state == 0) {
-        load_ms[ch] = layer[ch] ? xm_now_ms() | 1 : 0;
-        screen_press(ch, layer[ch]);
-    }
+    if (code == 0x420d && state == 0)
+        load_pressed(ch);
     if (state == 2 && owned_release(ch, code))
         return;
     /* on deck 1 / 2 while rbp's UI holds deck 3 / 4's track */
@@ -261,7 +290,7 @@ static void event_hook(void *mgr, void *ev)
 static int (*mute_orig)(void *, int, int);
 static int mute_hook(void *dj, int deck, int on)
 {
-    if (on && deck >= 0 && deck < NAUX && pending(deck))
+    if (on && deck >= 0 && deck < NAUX && layers_loading(deck) == 1)
         return 0;
     return mute_orig(dj, deck, on);
 }
@@ -288,18 +317,53 @@ void layers_loaded(int d, int ok)         /* decoding thread */
         F(F(cb, 0, void *), 0xc, result_fn)(cb, ok ? 0 : -2, d, load_id[d][0], load_id[d][1]);
 }
 
+/*
+ * After a load rbp's UI takes a snapshot of the deck (0x232fa8). "The engine has no track" there
+ * leaves the UI loading for ever, and the side's LOAD refused: so when deck 1 / 2 itself is
+ * empty, deck 3 / 4's track counts. Only there: elsewhere the stock deck is meant.
+ */
+#define SNAPSHOT_ASKS 0x233038u           /* return address of its call */
+static int (*has_track_orig)(void *, int);
+static int has_track_hook(void *dj, int deck)
+{
+    uint32_t from = (uint32_t)(uintptr_t)__builtin_return_address(0);
+    int r = has_track_orig(dj, deck);
+    if (r || from != SNAPSHOT_ASKS || deck < 0 || deck >= NAUX)
+        return r;
+    return screen_owner(deck) && aux_loaded(deck);
+}
+
+/*
+ * rbp's housekeeping loop (0x16ff00..) waits for a loaded deck's length with one flag for both sides:
+ * "unknown on one, known on the other" makes it rebuild the other's cues in every pass. With only
+ * deck 3 / 4 on a side that is for ever (seen: a flood of new cue data, four swaps a second in
+ * screen.c), so there the side has deck 3 / 4's length.
+ */
+#define LENGTH_FN     0xd40b8u            /* (deck): the engine's track length in ms, -1: none */
+#define LOOP_ASKS_1   0x1705d0u           /* return addresses of the loop's two calls */
+#define LOOP_ASKS_2   0x1705ecu
+static uint32_t (*length_orig)(int);
+static uint32_t length_hook(int deck)
+{
+    uint32_t from = (uint32_t)(uintptr_t)__builtin_return_address(0), r = length_orig(deck), pos, len;
+    if (r != 0xffffffffu || (from != LOOP_ASKS_1 && from != LOOP_ASKS_2) || deck < 0 || deck >= NAUX)
+        return r;
+    return screen_owner(deck) && aux_position(deck, &pos, &len) ? len : r;
+}
+
 static int (*load_orig)(void *, int, void *);
 static int load_hook(void *dj, int deck, void *info)
 {
     if (deck < 0 || deck >= NAUX)
         return load_orig(dj, deck, info);
-    if (!pending(deck)) {                 /* decided when LOAD was pressed */
-        load_ms[deck] = 0;
+    int to = layers_loading(deck) == 1;   /* not pressed (AUTO PLAY): the stock deck */
+    if (!to) {
         screen_load(deck, 0);
+        load_phase[deck] = IDLE;
         return load_orig(dj, deck, info);
     }
-    load_ms[deck] = 0;
     screen_load(deck, 1);
+    load_phase[deck] = IDLE;
     load_id[deck][0] = F(info, 0x318, uint32_t);
     load_id[deck][1] = F(info, 0x31c, uint32_t);
     report[deck] = 1;
@@ -386,6 +450,10 @@ void layers_stat(void)
                d + 1 + 2 * layer[d], permille(ctl[d][FADER].pos), ctl[d][FADER].live,
                permille(ctl[d][TRIM].pos), ctl[d][TRIM].live, permille(ctl[d][EQ_HI].pos),
                ctl[d][EQ_HI].live, permille(ctl[d][TEMPO].pos), ctl[d][TEMPO].live);
+    for (int d = 0; d < NAUX; d++)
+        xm_log("ui %d: state %u, load phase %d for layer %d", d + 1, (unsigned)UI_STATE(d), load_phase[d],
+               load_layer[d]);
+    screen_stat();
 }
 
 /* ---- setup ---- */
@@ -422,7 +490,7 @@ void layers_mode(int on)
     mode = on;
     for (int d = 0; d < NAUX; d++) {
         if (!on) {
-            load_ms[d] = 0;
+            load_phase[d] = IDLE;
             aux_unload(d);
             screen_unload(d);
         }
@@ -440,7 +508,9 @@ void layers_init(void)
     master_orig = xm_detour(MASTER_FN, 0xe92d41f0, 0xe3a07000, master_hook);
     load_orig = xm_detour(LOAD_FN, 0xe92d41f0, 0xe1a05001, load_hook);
     mute_orig = xm_detour(MUTE_FN, 0xe92d41f0, 0xe1a05001, mute_hook);
-    if (!master_orig || !load_orig || !mute_orig || !screen_init())
+    has_track_orig = xm_detour(HAS_TRACK_FN, 0xe92d40f8, 0xe1a05001, has_track_hook);
+    length_orig = xm_detour(LENGTH_FN, 0xe92d4008, 0xe1a01000, length_hook);
+    if (!master_orig || !load_orig || !mute_orig || !has_track_orig || !length_orig || !screen_init())
         return;
     xm_patch32(EVENT_SLOT, EVENT_FN, (uint32_t)(uintptr_t)event_hook);
     xm_menu_add("4 DECK MODE", OFF_ON, 2, "fourdeck", 0, layers_mode);
