@@ -190,10 +190,10 @@ static int mix_ready(struct aux *a, float *out, int n)
     int mixed = 0;
     for (int i = 0; i < n; i++) {         /* fades, the ring's seam, the end of what is decoded */
         if (left < 4) {                   /* 4-point interpolation reads rd .. rd+3 */
-            if (a->wr >= a->total)
-                a->play = 0;
-            else
+            if (a->wr < a->total)
                 a->underruns++;
+            else if (__atomic_load_n(&a->want.kind, __ATOMIC_RELAXED) != LOAD)
+                a->play = 0;              /* else a PLAY meant for the next track would be lost */
             g = 0.0f;
             break;
         }

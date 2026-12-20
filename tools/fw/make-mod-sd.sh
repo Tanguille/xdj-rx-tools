@@ -44,10 +44,15 @@ host_os=$(uname -s)
 
 mkdir -p "$OUT"
 [ ! "$OUT" -ef build/qemu ] || die "OUTDIR is build/qemu: it would replace the stock image"
-# Two builds into one OUTDIR would share the staging files. (macOS has no flock.)
+# Two builds into one OUTDIR would share the staging files.
+dump='' lockdir=''
+trap 'rm -f "$dump"; [ -z "$lockdir" ] || rmdir "$lockdir"' EXIT
 if command -v flock >/dev/null; then
   exec 9>"$OUT/.lock"
   flock -n 9 || die "another build is using $OUT"
+else                                        # macOS
+  mkdir "$OUT/.lockdir" 2>/dev/null || die "another build is using $OUT (if not: rmdir $OUT/.lockdir)"
+  lockdir="$OUT/.lockdir"
 fi
 rm -rf "$OUT/overlay" "$OUT/xdjmod"
 mkdir -p "$OUT/overlay/pioneer/pioneer"
@@ -94,7 +99,6 @@ put "$OUT/overlay/rootfs" ""
 
 # debugfs can report a failed write yet finish with status zero.
 dump=$(mktemp "$OUT/verify.XXXXXXXX")
-trap 'rm -f "$dump"' EXIT
 dump_arg=$(quote_path "$dump")
 for i in "${!sources[@]}"; do
   installed=$("$DEBUGFS" -R "stat ${guests[i]}" "$IMG" 2>/dev/null | guest_mode)
