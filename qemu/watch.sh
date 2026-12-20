@@ -28,7 +28,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 Q=build/qemu
-QEMU="${QEMU:-$(ls -t build/qemu-src/*/build/qemu-system-arm 2>/dev/null | head -1 || true)}"
+QEMU="${QEMU:-$(ls build/qemu-src/*/build/qemu-system-arm 2>/dev/null | sort -V | tail -1 || true)}"
 QEMU="${QEMU:-qemu-system-arm}"
 SD="${1:-$Q/nand.img}"
 for f in vmlinux.bin tramp.bin atags.bin; do

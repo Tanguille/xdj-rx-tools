@@ -284,8 +284,7 @@ static int prepare_change(struct aux *a, int pause)
 {
     if (!a->quiescing) {
         a->quiescing = 1;
-        if (pause) {
-            a->play = 0;
+        if (pause) {                     /* whoever asked has stopped the deck already */
             if (__atomic_load_n(&a->pcm, __ATOMIC_RELAXED) & PCM_READY)
                 msleep(30);              /* let the existing fade finish */
         }
@@ -295,7 +294,6 @@ static int prepare_change(struct aux *a, int pause)
 
 static void eject(struct aux *a)
 {
-    a->play = 0;
     a->total = 0;
     if (a->src) {
         ((int (*)(void *))SRC_DTOR)(a->src);
@@ -401,6 +399,7 @@ static void queue_load(int d, const char *path, int notify, uint32_t id0, uint32
 {
     struct request *want = &aux[d].want;
     pthread_mutex_lock(&want_lock);
+    aux[d].play = 0;                     /* now: a later PLAY applies to the new track */
     want->generation++;
     want->kind = notify && !layers_on() ? UNLOAD : LOAD;
     want->notify = notify;
@@ -458,8 +457,11 @@ static void requests(int d)
 
     a->g = 0.0f;
     a->frac = 0;
-    if (request.kind == LOAD)
+    if (request.kind == LOAD) {
         load(d, request.path);
+        if (!a->src)
+            a->play = 0;
+    }
     else if (request.kind == UNLOAD) {
         eject(a);
         free(a->ring);

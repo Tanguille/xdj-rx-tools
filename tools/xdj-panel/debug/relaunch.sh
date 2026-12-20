@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."   # repo root
 Q=build/qemu
-QEMU="${QEMU:-$(ls -t build/qemu-src/*/build/qemu-system-arm 2>/dev/null | head -1)}"      # newest build
+QEMU="${QEMU:-$(ls build/qemu-src/*/build/qemu-system-arm 2>/dev/null | sort -V | tail -1)}"   # highest version
 # Boot blobs (vmlinux/atags/tramp): XDJ_BOOT_DIR overrides build/qemu -- e.g. the output of
 # `xdj nand boot <nand-flash.img> <dir>` for a NAND boot (docs/firmware-update-and-nand.md).
 B="${XDJ_BOOT_DIR:-$Q}"
@@ -71,4 +71,4 @@ exec env XDJ_AUDIO_DEBUG=1 "$QEMU" \
   -monitor unix:/tmp/d_mon4.sock,server,nowait \
   -chardev socket,id=con0,path=/tmp/d_con4.sock,server=on,wait=off,logfile=/tmp/xdj_console.log \
   -serial chardev:con0 -serial null \
-  -gdb tcp::1234
+  -gdb tcp:127.0.0.1:1234

@@ -401,6 +401,8 @@ static void detail_hook(void)
     static int drawn = -1;                /* which decks were hidden then */
     uint32_t now = xm_now_ms();
     int hiding = side[0].shown | side[1].shown << 1;
+    if (hiding != drawn)
+        any = 0;                          /* the cached rows are other decks' */
     if (!low_rows || !CANVAS_SURF)
         any = 0;
     else if (hiding != drawn || (int32_t)(now - next_ms) >= 0) {

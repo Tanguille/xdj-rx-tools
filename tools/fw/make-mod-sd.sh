@@ -46,8 +46,9 @@ rm -rf "$OUT/overlay" "$OUT/xdjmod"
 mkdir -p "$OUT/overlay/pioneer/pioneer"
 [ -d "$OUT/unpacked" ] || "$XDJ" fw unpack build/XDJ-RX_v221.zip "$OUT/unpacked" >/dev/null
 # The test bed adds lines to apl_start (GUI mount, network): mods must edit that copy.
-cp build/qemu/nand.img "$OUT/nand.img"
-IMG="$OUT/nand.img?offset=$P1_OFFSET"
+# Built aside and renamed when verified: an interrupted run keeps the last good image.
+cp build/qemu/nand.img "$OUT/nand.img.new"
+IMG="$OUT/nand.img.new?offset=$P1_OFFSET"
 "$DEBUGFS" -R "dump /root/pioneer/apl_start $apl_arg" "$IMG" 2>/dev/null
 [ -s "$APL" ] || die "could not extract apl_start from the test bed"
 for m in ${MODS//,/ }; do "tools/fw/mods/$m/apply.sh" "$OUT/unpacked" "$OUT/overlay"; done
@@ -92,4 +93,5 @@ for i in "${!sources[@]}"; do
   cmp -s "${sources[i]}" "$dump" || die "could not install ${guests[i]}"
 done
 "$E2FSCK" -fn "$IMG" 2>&1 | tail -1
+mv "$OUT/nand.img.new" "$OUT/nand.img"
 echo "$OUT/nand.img: test bed + $MODS"
