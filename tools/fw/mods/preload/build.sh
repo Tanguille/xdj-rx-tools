@@ -18,9 +18,9 @@ for l in libc.so.6 libdl.so.2 libpthread.so.0 libm.so.6 libstdc++.so.6; do
   [ -e "$FWLIB/$l" ] || { echo "build.sh: $FWLIB/$l missing (not an unpacked rootfs/lib?)" >&2; exit 1; }
 done
 
-IMG=xdjmod-armel-cc
+IMG=xdjmod-armel-cc:trixie
 docker image inspect "$IMG" >/dev/null 2>&1 || docker build -q -t "$IMG" - >/dev/null <<'DOCKERFILE'
-FROM debian:bookworm@sha256:268fb24c39bca92d326dd83ea3abebe4a3f7751c804ffef23bb6d857dd343ff8
+FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
 RUN apt-get update -qq && apt-get install -y -qq gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi >/dev/null \
  && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
@@ -29,8 +29,10 @@ DOCKERFILE
 rm -rf "$OUT/features" "$OUT/obj"; mkdir -p "$OUT/features" "$OUT/obj"
 for f in "$@"; do cp "$f" "$OUT/features/"; done
 
+# -U_TIME_BITS -U_FILE_OFFSET_BITS: trixie's armel gcc defaults to 64-bit time_t / off_t, and
+# those call __nanosleep64 and friends, which the firmware's glibc 2.13 does not have.
 docker run --rm -v "$HERE/src":/src:ro -v "$OUT":/out -v "$FWLIB":/fwlib:ro "$IMG" sh -euc '
-  CC="arm-linux-gnueabi-gcc -fPIC -O2 -Wall -Wextra -Wno-unused-parameter -march=armv7-a -mtune=cortex-a9 -mfloat-abi=softfp -mfpu=vfpv3-d16 -I/src -I/out/features"
+  CC="arm-linux-gnueabi-gcc -U_TIME_BITS -U_FILE_OFFSET_BITS -fPIC -O2 -Wall -Wextra -Wno-unused-parameter -march=armv7-a -mtune=cortex-a9 -mfloat-abi=softfp -mfpu=vfpv3-d16 -I/src -I/out/features"
   for f in /src/*.c $(ls /out/features/*.c 2>/dev/null); do
     $CC -c -o /out/obj/$(basename "$f" .c).o "$f"
   done

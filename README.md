@@ -2,7 +2,7 @@
 
 [![License: GPL v2+](https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg)](LICENSE)
 [![Platform: macOS (Apple Silicon)](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Apple%20Silicon-lightgrey.svg)](#platform-support)
-[![QEMU 11.1.0](https://img.shields.io/badge/QEMU-11.1.0-orange.svg)](https://www.qemu.org/)
+[![QEMU 11.1.4](https://img.shields.io/badge/QEMU-11.1.4-orange.svg)](https://www.qemu.org/)
 [![Rust](https://img.shields.io/badge/Rust-stable-dea584.svg)](https://www.rust-lang.org/)
 [![Firmware: XDJ-RX 2.21](https://img.shields.io/badge/firmware-XDJ--RX%202.21-black.svg)](#2-get-the-firmware-and-its-key)
 [![Custom firmware release](https://img.shields.io/github/v/release/thomas-alrek/xdj-rx-tools?label=custom%20firmware&color=brightgreen)](https://github.com/thomas-alrek/xdj-rx-tools/releases/latest)
@@ -84,7 +84,7 @@ uv run tools/fetch_key.py
 ### 3. Build the emulator (QEMU) and the app
 
 ```sh
-qemu/build-qemu.sh                 # downloads QEMU 11.1.0, applies our patches, builds (~10 min)
+qemu/build-qemu.sh                 # downloads QEMU 11.1.4, applies our patches, builds (~10 min)
 packaging/build-macos-app.sh       # builds the app and assembles dist/XDJ-RX.app
 open dist/XDJ-RX.app
 ```

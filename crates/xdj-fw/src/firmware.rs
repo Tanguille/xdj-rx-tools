@@ -11,7 +11,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use aes::cipher::{BlockDecryptMut, KeyIvInit};
+use aes::cipher::{BlockModeDecrypt, KeyIvInit};
 
 pub const SECTOR: usize = 512;
 
@@ -179,7 +179,7 @@ pub fn decrypt_body(body: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
             // SAFETY: a 512-byte sector is 32 contiguous 16-byte AES blocks.
             std::slice::from_raw_parts_mut(sec.as_mut_ptr() as *mut aes::Block, sec.len() / 16)
         };
-        Dec::new(key.into(), &iv.into()).decrypt_blocks_mut(blocks);
+        Dec::new(key.into(), &iv.into()).decrypt_blocks(blocks);
     }
     if out.get(0x8001..0x8006) != Some(b"CD001") {
         return Err("wrong key? ISO9660 'CD001' not found at 0x8000".into());
@@ -192,7 +192,7 @@ pub fn decrypt_body(body: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
 /// wants it to start with "XDJAERO" and prints the rest as the version) + LE32
 /// CRC32 of the encrypted body. check_sig verifies only that CRC and the model prefix.
 pub fn pack(iso: &[u8], key: &[u8; 32], model: &str) -> Result<Vec<u8>, String> {
-    use aes::cipher::BlockEncryptMut;
+    use aes::cipher::BlockModeEncrypt;
     type Enc = cbc::Encryptor<aes::Aes256>;
     if model.len() > 12 {
         return Err(format!("model string {model:?} longer than 12 bytes"));
@@ -206,7 +206,7 @@ pub fn pack(iso: &[u8], key: &[u8; 32], model: &str) -> Result<Vec<u8>, String> 
             // SAFETY: a 512-byte sector is 32 contiguous 16-byte AES blocks.
             std::slice::from_raw_parts_mut(sec.as_mut_ptr() as *mut aes::Block, sec.len() / 16)
         };
-        Enc::new(key.into(), &iv.into()).encrypt_blocks_mut(blocks);
+        Enc::new(key.into(), &iv.into()).encrypt_blocks(blocks);
     }
     let crc = crc32fast::hash(&body);
     let mut m = model.as_bytes().to_vec();

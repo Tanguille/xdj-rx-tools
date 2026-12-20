@@ -26,7 +26,7 @@ APP="$ROOT/dist/XDJ-RX.app"
 RES="$APP/Contents/Resources"
 MACOS="$APP/Contents/MacOS"
 
-QEMU="$ROOT/build/qemu-src/qemu-11.1.0/build/qemu-system-arm"
+QEMU="$ROOT/build/qemu-src/qemu-11.1.4/build/qemu-system-arm"
 
 command -v dylibbundler >/dev/null || { echo "need dylibbundler (brew install dylibbundler)"; exit 1; }
 [ -x "$QEMU" ] || { echo "need the patched qemu ($QEMU) — run qemu/build-qemu.sh"; exit 1; }
@@ -58,7 +58,7 @@ strip_rpaths "$RES/qemu-system-arm"
 
 # qemu data dir (keymaps) — qemu is relocated away from its build tree, so -L needs it
 mkdir -p "$RES/qemu-bios"
-cp -R "$ROOT/build/qemu-src/qemu-11.1.0/pc-bios/keymaps" "$RES/qemu-bios/keymaps"
+cp -R "$ROOT/build/qemu-src/qemu-11.1.4/pc-bios/keymaps" "$RES/qemu-bios/keymaps"
 
 # (firmware prep + the unit's NAND run inside xdj-host: app/host/src/{firmware,nand}.rs)
 
@@ -91,7 +91,7 @@ PLIST
 
 # License texts for everything bundled (GPL/LGPL/MPL/MIT...; THIRD_PARTY_NOTICES.md)
 echo "==> collecting licenses"
-python3 packaging/collect-licenses.py "$RES" "$ROOT/build/qemu-src/qemu-11.1.0"
+python3 packaging/collect-licenses.py "$RES" "$ROOT/build/qemu-src/qemu-11.1.4"
 
 # Ad-hoc sign inside-out (arm64 won't run binaries with a dylibbundler-broken sig).
 echo "==> ad-hoc signing"

@@ -213,7 +213,7 @@ const FW_NAND_BOOT: &str = "nand-boot";        // per-power-on blobs from the NA
 
 fn default_qemu(repo: &Path) -> PathBuf {
     // Prefer the patched build; fall back to PATH's qemu-system-arm.
-    let built = repo.join("build/qemu-src/qemu-11.1.0/build/qemu-system-arm");
+    let built = repo.join("build/qemu-src/qemu-11.1.4/build/qemu-system-arm");
     if built.exists() {
         built
     } else {
@@ -639,7 +639,7 @@ async fn bridge_one(tcp: tokio::net::TcpStream, vnc_sock: &Path) -> std::io::Res
             match ux_rd.read(&mut buf).await {
                 Ok(0) => break,
                 Ok(n) => {
-                    if ws_tx.send(Message::Binary(buf[..n].to_vec())).await.is_err() {
+                    if ws_tx.send(Message::Binary(buf[..n].to_vec().into())).await.is_err() {
                         break;
                     }
                 }

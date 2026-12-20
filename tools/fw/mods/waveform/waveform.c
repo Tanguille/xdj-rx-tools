@@ -116,7 +116,7 @@ struct track {
     uint8_t ncue;                      /* hot cues from PCO2 (type 1) */
     struct cue { uint8_t hc, loop; uint32_t ms, end_ms; uint16_t rgb; } cue[8];   /* rgb: RGB565, 0 = none */
 };
-#define NTRACKS 8
+#define NTRACKS 8                      /* more than the 2 * NDECKS that can be on a deck */
 static struct track tracks[NTRACKS];
 static uint32_t lru_clock;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -130,7 +130,7 @@ struct deckmatch {
     uint8_t ov_head[8];                /* the start of the deck's overview when matched */
     uint32_t checked_ms;
 };
-static struct deckmatch decks[NDECKS];
+static struct deckmatch decks[2 * NDECKS];   /* from NDECKS: xm_view 1 */
 
 /* ---- ANLZ parsing ---- */
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -373,13 +373,14 @@ static void load_track(const char *ext_path)
         return;
 
     pthread_mutex_lock(&lock);
-    int slot = 0;                               /* least recently used, not on a deck */
-    for (int i = 1; i < NTRACKS; i++)
-        if (tracks[i].used < tracks[slot].used)
-            slot = i;
-    for (int k = 0; k < NDECKS; k++)
-        if (decks[k].t == &tracks[slot])
-            decks[k].t = 0;
+    int slot = -1;                              /* least recently used, not on a deck (being drawn) */
+    for (int i = 0; i < NTRACKS; i++) {
+        int shown = 0;
+        for (int k = 0; k < 2 * NDECKS; k++)
+            shown |= decks[k].t == &tracks[i];
+        if (!shown && (slot < 0 || tracks[i].used < tracks[slot].used))
+            slot = i;                           /* always one: more tracks than decks */
+    }
     struct track old = tracks[slot];
     t.used = ++lru_clock;
     tracks[slot] = t;
@@ -502,7 +503,7 @@ static struct track *deck_track(int d)
     uint32_t count = blk ? *(const uint32_t *)(blk + BLK_COUNT) : 0;
     const uint8_t *ov = (const uint8_t *)OV_DATA + OV_DECK_BYTES * (unsigned)d;
     uint32_t len = ((volatile uint32_t *)TRACK_MS)[d];
-    struct deckmatch *m = &decks[d];
+    struct deckmatch *m = &decks[d + NDECKS * xm_view];
     uint32_t now = xm_now_ms();
     /* re-check at once when the deck's track changes (length, overview, detail), else 2x/s */
     if (m->entries == e && m->count == count && m->len == len && !memcmp(m->ov_head, ov, 8) &&
@@ -535,10 +536,11 @@ static struct track *deck_track(int d)
 #undef AGREES
     if (!found)                        /* still loading: the overview */
         found = owner;
+    int other = found != m->t;
+    m->t = found;                      /* under the lock: from here on load_track keeps it */
     pthread_mutex_unlock(&lock);
-    if (found != m->t)
+    if (other)
         xm_log("waveform: deck %d -> %s", d + 1, found ? found->path : "(no colour data)");
-    m->t = found;
     return found;
 }
 
@@ -675,7 +677,7 @@ static void cues_apply(int d)
     }
 }
 
-static struct { struct track *t; uint32_t count; } cues_shown[NDECKS];
+static struct { struct track *t; uint32_t count; } cues_shown[2 * NDECKS];
 
 /* called per detail column: re-apply when a deck's track or waveform changed */
 static void cues_check(int d)
@@ -685,10 +687,11 @@ static void cues_check(int d)
     struct track *t = deck_track(d);
     uint8_t *blk = deck_block(d);
     uint32_t count = blk ? *(uint32_t *)(blk + BLK_COUNT) : 0;
-    if (t == cues_shown[d].t && count == cues_shown[d].count)
+    int k = d + NDECKS * xm_view;
+    if (t == cues_shown[k].t && count == cues_shown[k].count)
         return;
-    cues_shown[d].t = t;
-    cues_shown[d].count = count;
+    cues_shown[k].t = t;
+    cues_shown[k].count = count;
     cues_apply(d);
 }
 
@@ -862,8 +865,16 @@ __attribute__((visibility("hidden"))) void wf_detail_c(int deck, int x, unsigned
         xm_log("waveform: column hook live: deck %d x %d entries %u..%u zoom %d/100", deck, x,
                first, last, (int)(z * 100));
     }
-    cues_check(deck);
-    struct track *t = mode == MODE_BLUE ? 0 : deck_track(deck);
+    /* what is the same for all of a lane's columns (x runs up): looked up once per lane */
+    static struct { int deck, view, x; struct track *t; } lane = { -1, 0, 0, 0 };
+    if (deck != lane.deck || xm_view != lane.view || x <= lane.x) {
+        cues_check(deck);
+        lane.t = deck_track(deck);
+        lane.deck = deck;
+        lane.view = xm_view;
+    }
+    lane.x = x;
+    struct track *t = mode == MODE_BLUE ? 0 : lane.t;
     if (!t || (mode == MODE_RGB && !t->rgb) || (mode == MODE_3BAND && !t->band) ||
         first >= t->n) {
         wf_call_orig(deck, x, first, last, zoom_bits, wf_detail_orig);
@@ -901,27 +912,22 @@ __attribute__((visibility("hidden"))) void wf_detail_c(int deck, int x, unsigned
     uint8_t flags = (*(const uint8_t **)(blk + BLK_FLAGS))[12 * first + 8];
     uint16_t marker = (flags & 4) ? 0x3186 : (flags & 2) ? 0xb300 : 0;
     uint16_t rgb = mode == MODE_RGB ? t->rgb[best] : 0;
-    unsigned bar = mode == MODE_3BAND ? (lo > mid ? lo : mid) : h;
-    if (mode == MODE_3BAND && hi > bar)
-        bar = hi;
-
-    for (unsigned r = 0; r < BAR_ROWS; r++, col -= ROW_PIXELS) {
-        uint16_t c;
-        if (r >= bar) {
-            c = marker;
-        } else if (mode == MODE_RGB) {
-            c = rgb;
-        } else if (r < hi) {
-            c = RGB565(248, 238, 218);            /* high: cream, on top */
-        } else if (r < lo && r < mid) {
-            c = RGB565(169, 107, 39);             /* low + mid overlap: brown */
-        } else if (r < lo) {
-            c = RGB565(32, 83, 217);              /* low: blue */
-        } else {
-            c = RGB565(242, 170, 60);             /* mid: amber */
-        }
-        *col = c;
+    /* from the foot up; rbp clears the canvas before each frame, so black needs no drawing */
+    unsigned r = 0;
+#define UP_TO(end, c) \
+    for (unsigned to = (end) < BAR_ROWS ? (end) : BAR_ROWS; r < to; r++, col -= ROW_PIXELS) \
+        *col = (c)
+    if (mode == MODE_RGB) {
+        UP_TO(h, rgb);
+    } else {
+        UP_TO(hi, RGB565(248, 238, 218));                     /* high: cream, on top */
+        UP_TO(lo < mid ? lo : mid, RGB565(169, 107, 39));     /* low + mid overlap: brown */
+        UP_TO(lo, RGB565(32, 83, 217));                       /* low: blue */
+        UP_TO(mid, RGB565(242, 170, 60));                     /* mid: amber */
     }
+    if (marker)
+        UP_TO(BAR_ROWS, marker);
+#undef UP_TO
 }
 
 /* Entry: rbp calls with s0 = zoom and r0-r3 = deck, x, first, last; pass the zoom on as a
@@ -957,15 +963,43 @@ static void unpack565(uint16_t c, unsigned *r, unsigned *g, unsigned *b)
     *b = (c & 31) << 3;
 }
 
+/* rbp draws the overview again in every frame, though it only changes with the track: draw it when
+ * its surface is new (rbp's 0x1f6a08 made it) or something it shows has changed. */
+#define OV_MAKE       0x1f6a08u          /* int (): 0 = made the surface, 2 = it exists */
+#define OV_MAKE_W0    0xe92d40f0u
+#define OV_MAKE_W1    0xe24dd04cu
+static struct { int valid, mode; struct track *t; uint8_t ov[OV_ENTRIES * 2]; } painted[NDECKS];
+static int (*ov_make_orig)(void);
+static int ov_make_hook(void)
+{
+    int r = ov_make_orig();
+    unsigned deck = *(volatile uint32_t *)OV_DECK;
+    if (r != 2 && deck < NDECKS)
+        painted[deck].valid = 0;
+    return r;
+}
+
 static void ov_hook(void)
 {
-    ov_orig();
-    if (mode == MODE_BLUE)
-        return;
     unsigned deck = *(volatile uint32_t *)OV_DECK;
     struct track *t = deck < NDECKS ? deck_track(deck) : 0;
-    if (!t || (mode == MODE_RGB && !t->rgb) || (mode == MODE_3BAND && !t->band))
+    int cache = ov_make_orig && deck < NDECKS;
+    if (cache) {
+        const uint8_t *ov = (const uint8_t *)OV_DATA + OV_DECK_BYTES * deck;
+        if (painted[deck].valid && painted[deck].mode == mode && painted[deck].t == t
+            && !memcmp(painted[deck].ov, ov, sizeof(painted[deck].ov)))
+            return;
+        painted[deck].valid = 0;
+        painted[deck].mode = mode;
+        painted[deck].t = t;
+        memcpy(painted[deck].ov, ov, sizeof(painted[deck].ov));
+    }
+    ov_orig();
+    if (mode == MODE_BLUE || !t || (mode == MODE_RGB && !t->rgb) || (mode == MODE_3BAND && !t->band)) {
+        if (cache)
+            painted[deck].valid = 1;
         return;
+    }
     void *surf = ((void **)OV_SURFACES)[deck];
     uint16_t *px = 0;
     unsigned pitch = 0;
@@ -1023,6 +1057,8 @@ static void ov_hook(void)
         }
     }
     ((ov_unlock_fn)OV_UNLOCK)(surf);
+    if (cache && px)
+        painted[deck].valid = 1;
 }
 
 static void set_mode(int choice)
@@ -1042,6 +1078,8 @@ XM_MODULE(waveform)
     ov_orig = (void_fn)xm_detour(OVERVIEW_FN, OVERVIEW_W0, OVERVIEW_W1, (void *)ov_hook);
     if (!ov_orig)
         xm_log("waveform: overview hook not installed (detail only)");
+    else
+        ov_make_orig = (int (*)(void))xm_detour(OV_MAKE, OV_MAKE_W0, OV_MAKE_W1, (void *)ov_make_hook);
     xm_menu_add("WAVEFORM COLOR", MODES, 3, "waveform", MODE_3BAND, set_mode);
     cues_init();
 }
