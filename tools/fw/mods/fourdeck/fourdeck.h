@@ -14,6 +14,7 @@
 extern void *_Znwj(unsigned n);                    /* rbp's operator new */
 
 int  aux_loaded(int d);
+int  aux_on_usb(int d, int slot);                  /* front USB slot 1 / 2 */
 int  aux_playing(int d);
 void aux_play(int d, int on);
 void aux_cue(int d);

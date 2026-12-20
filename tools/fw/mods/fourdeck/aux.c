@@ -411,6 +411,17 @@ static void queue_load(int d, const char *path, int notify, uint32_t id0, uint32
     pthread_mutex_unlock(&want_lock);
 }
 
+/* Is the deck's last requested track on the stick in front slot 1 or 2? */
+int aux_on_usb(int d, int slot)
+{
+    char mount[] = "/media/usb0/";
+    mount[10] = (char)('0' + slot);
+    pthread_mutex_lock(&want_lock);
+    int on = !strncmp(aux[d].want.path, mount, sizeof(mount) - 1);
+    pthread_mutex_unlock(&want_lock);
+    return on;
+}
+
 void aux_load(int d, const char *path, uint32_t id0, uint32_t id1)
 {
     queue_load(d, path, 1, id0, id1);

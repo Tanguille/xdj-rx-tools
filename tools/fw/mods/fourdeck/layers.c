@@ -17,7 +17,8 @@
  * - A button's release goes to the deck that got its press.
  *
  * - LOAD goes to the deck that was visible when LOAD was pressed.
- * - Mode OFF, and USB STOP, unload decks 3 / 4: their files close, so the stick can unmount.
+ * - Mode OFF unloads decks 3 / 4, USB STOP those playing from that stick: their files close,
+ *   so it can unmount.
  *
  * Until deck 1 / 2 loads again after a LOAD on deck 3 / 4, rbp's cue functions hold deck 3's /
  * 4's track, so on that side the keys that store or recall cues (pads, MEMORY, DELETE, CALL) are
@@ -230,11 +231,12 @@ static void event_hook(void *mgr, void *ev)
     unsigned code = F(ev, 8, unsigned short), state = F(ev, 0xb, unsigned char) & 15;
     int ch = (int)F(ev, 0xa, unsigned char) - 1;
 
-    if (code == 0x8002 && state == 0)     /* USB STOP: let the stick unmount */
-        for (int d = 0; d < NAUX; d++) {
-            aux_unload(d);
-            screen_unload(d);
-        }
+    if (code == 0x8002 && state == 0)     /* USB STOP: let the stick unmount; ch is the slot */
+        for (int d = 0; d < NAUX; d++)
+            if (aux_on_usb(d, ch + 1)) {
+                aux_unload(d);
+                screen_unload(d);
+            }
     if (ch < 0 || ch >= NAUX) {
         orig(mgr, ev);
         return;
@@ -268,9 +270,12 @@ static void event_hook(void *mgr, void *ev)
     /* on deck 1 / 2 while rbp's UI holds deck 3 / 4's track */
     if (!layer[ch] && screen_owner(ch) && cue_key(code))
         return;
-    /* deck keys (0x41xx-0x43xx) and this channel's headphone CUE belong to the visible deck */
+    /* Deck keys (0x41xx, 0x43xx, TRACK SEARCH) and this channel's headphone CUE belong to the
+     * visible deck. The rest of 0x42xx is browsing and LOAD. Without a strip there is no cue of
+     * its own yet, so the channel keeps it. */
     if (layer[ch] && ((code >= 0x4100 && code < 0x4400 && (code & 0xff00) != 0x4200)
-                      || code == 0x5014)) {
+                      || code == 0x421b || code == 0x421c
+                      || (code == 0x5014 && strip[ch]))) {
         if (state == 0) {
             own_press(ch, code);
             aux_button(ch, code);
