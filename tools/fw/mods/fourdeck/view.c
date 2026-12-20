@@ -387,9 +387,13 @@ static int draw_hidden(void)
 
 static void detail_hook(void)
 {
+    static uint32_t next_ms, any;
+    static int drawn = -1;                /* which decks were hidden then */
     if (!layers_on()) {
         free(low_rows);
         low_rows = 0;
+        any = 0;
+        drawn = -1;
         detail_orig();
         return;
     }
@@ -397,12 +401,11 @@ static void detail_hook(void)
         low_rows = calloc(NAUX, LOW * CANVAS_W * 2);
     /* The hidden decks' rows are extra work: at most a fifth of the time, however slow the unit is or
      * how high UI FRAME RATE is set. Between two drawings the last one stays. */
-    static uint32_t next_ms, any;
-    static int drawn = -1;                /* which decks were hidden then */
     uint32_t now = xm_now_ms();
     int hiding = side[0].shown | side[1].shown << 1;
-    if (hiding != drawn)
-        any = 0;                          /* the cached rows are other decks' */
+    for (int d = 0; low_rows && d < NAUX; d++)    /* rows cached for another deck go blank */
+        if (drawn >= 0 && (hiding ^ drawn) >> d & 1)
+            memset(low_rows + d * LOW * CANVAS_W, 0, LOW * CANVAS_W * 2);
     if (!low_rows || !CANVAS_SURF)
         any = 0;
     else if (hiding != drawn || (int32_t)(now - next_ms) >= 0) {

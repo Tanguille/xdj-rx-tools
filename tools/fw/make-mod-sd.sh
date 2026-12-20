@@ -42,9 +42,20 @@ APL="$OUT/overlay/pioneer/pioneer/apl_start"
 apl_arg=$(quote_path "$APL")
 host_os=$(uname -s)
 
+mkdir -p "$OUT"
+[ ! "$OUT" -ef build/qemu ] || die "OUTDIR is build/qemu: it would replace the stock image"
+# Two builds into one OUTDIR would share the staging files. (macOS has no flock.)
+if command -v flock >/dev/null; then
+  exec 9>"$OUT/.lock"
+  flock -n 9 || die "another build is using $OUT"
+fi
 rm -rf "$OUT/overlay" "$OUT/xdjmod"
 mkdir -p "$OUT/overlay/pioneer/pioneer"
-[ -d "$OUT/unpacked" ] || "$XDJ" fw unpack build/XDJ-RX_v221.zip "$OUT/unpacked" >/dev/null
+if [ ! -d "$OUT/unpacked" ]; then         # renamed when complete: a partial unpack is redone
+  rm -rf "$OUT/unpacked.new"
+  "$XDJ" fw unpack build/XDJ-RX_v221.zip "$OUT/unpacked.new" >/dev/null
+  mv "$OUT/unpacked.new" "$OUT/unpacked"
+fi
 # The test bed adds lines to apl_start (GUI mount, network): mods must edit that copy.
 # Built aside and renamed when verified: an interrupted run keeps the last good image.
 cp build/qemu/nand.img "$OUT/nand.img.new"

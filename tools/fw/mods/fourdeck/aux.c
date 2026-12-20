@@ -395,10 +395,14 @@ static void queue_seek(int d, uint32_t frame, int pause)
 
 void aux_cue(int d) { queue_seek(d, 0, 1); }
 
-static void queue_load(int d, const char *path, int notify, uint32_t id0, uint32_t id1)
+static int queue_load(int d, const char *path, int notify, uint32_t id0, uint32_t id1)
 {
     struct request *want = &aux[d].want;
     pthread_mutex_lock(&want_lock);
+    if (!notify && want->notify) {       /* a panel LOAD still waits for its result */
+        pthread_mutex_unlock(&want_lock);
+        return 0;
+    }
     aux[d].play = 0;                     /* now: a later PLAY applies to the new track */
     want->generation++;
     want->kind = notify && !layers_on() ? UNLOAD : LOAD;
@@ -408,6 +412,7 @@ static void queue_load(int d, const char *path, int notify, uint32_t id0, uint32
     strncpy(want->path, path, sizeof(want->path) - 1);
     want->path[sizeof(want->path) - 1] = 0;
     pthread_mutex_unlock(&want_lock);
+    return 1;
 }
 
 /* Is the deck's last requested track on the stick in front slot 1 or 2? */
@@ -520,8 +525,12 @@ static void command(char *l)
         return;
     }
     struct aux *a = &aux[n - 3];
-    if (!strcmp(verb, "load"))
-        queue_load(n - 3, arg, 0, 0, 0);
+    if (!strcmp(verb, "load")) {
+        if (!queue_load(n - 3, arg, 0, 0, 0)) {
+            xm_log("aux: load %d refused: a panel LOAD is pending", n);
+            return;
+        }
+    }
     else if (!strcmp(verb, "play"))
         a->play = 1;
     else if (!strcmp(verb, "pause"))
